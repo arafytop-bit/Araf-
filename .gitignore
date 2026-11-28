@@ -35,3 +35,11 @@ analysis/assets_to_generate/attach/
 # reference-derived: any side-by-side that embeds reference footage
 analysis/calibration/*side_by_side*
 analysis/calibration/*sbs*
+
+# Phase 2 inputs and outputs: user audio and renders stay out of git
+template/input/*.mp3
+template/input/*.wav
+# your project's script-bearing inputs stay local (public repo, unreleased script); see template/input/README.md
+template/input/transcript.txt
+template/input/beats.py
+template/input/project.json

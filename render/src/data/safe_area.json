@@ -1,0 +1,4 @@
+{
+  "_doc": "Platform-safe box for on-screen text (YouTube landscape 1920x1080). Text must stay inside [x0,x1]x[y0,y1] and outside the top-right card/teaser corner (x > tr.x and y < tr.y). y1 = 918 keeps the bottom 15% free for captions, the progress bar and player controls; y0 = 80 clears the title bar shown on pause/hover; x0/x1 are the 5% title-safe margins. Read by Elements.tsx (layout clamps) and template/scripts/p05_check.py (pixel check).",
+  "x0": 96, "x1": 1824, "y0": 80, "y1": 918, "tr": {"x": 1700, "y": 160}
+}
