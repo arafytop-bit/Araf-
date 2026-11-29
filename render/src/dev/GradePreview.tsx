@@ -37,7 +37,7 @@ export const GradePreview: React.FC<Props> = ({bg, chars = [], grade = true, rim
   const useRim = grade && rim, useShadow = grade && shadow;
   const layers: Layer[] = [...(sceneLayers(bg, f) ?? [])];
   layers.push({d: 1, name: 'chars', node: <g>
-    {useShadow && cs.map((c, i) => <ContactShadow key={`s${i}`} x={c.x} y={c.sz.y + 432 * c.sz.s} w={440 * c.sz.s} bg={bg} />)}
+    {useShadow && cs.map((c, i) => <ContactShadow key={`s${i}`} x={c.x} y={Math.min(1000, c.sz.y + 470 * c.sz.s)} w={460 * c.sz.s} bg={bg} />)}
     {cs.map((c, i) => <g key={i} transform={`translate(${c.x} ${c.sz.y}) scale(${c.sz.s})`}><g filter={useRim ? rimFilter(bg, c.x) : undefined}><Character lk={CAST[c.id] ?? CAST.lucia} expr={c.expr} pose={c.pose} /></g></g>)}
   </g>});
   return (
