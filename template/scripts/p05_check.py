@@ -8,7 +8,7 @@ usage:
   python template/scripts/p05_check.py audio     # SFX placement, loudness, true peak, A/V sync on the final MP4
   python template/scripts/p05_check.py all
 """
-import sys, os, json, subprocess, math
+import re, sys, os, json, subprocess, math
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -38,9 +38,10 @@ def check_plan():
     fails = []; words = P['words']; n_re = 0
     for k, e in enumerate(P['elements']):
         if 'anchor_f' in e:
-            exp = e['anchor_f'] + OFF[e['type']]
-            if e['start_f'] != exp:
-                fails.append(f"element {k} {e['text']!r}: starts {e['start_f']}, rule says anchor {e['anchor_f']} + {OFF[e['type']]} = {exp}")
+            off_ = e.get('offset_f', OFF[e['type']])           # the planner may only shrink the offset (one-word keywords)
+            exp = e['anchor_f'] + off_
+            if e['start_f'] != exp or not 0 <= off_ <= OFF[e['type']]:
+                fails.append(f"element {k} {e['text']!r}: starts {e['start_f']}, rule says anchor {e['anchor_f']} + {off_} = {exp} (type offset {OFF[e['type']]})")
             if e.get('reanchored_from'): n_re += 1
             # the anchor word must exist at that frame in the alignment
             if not any(w['s'] == e['anchor_f'] and w['t'] == e['anchor_word'] for w in words):
@@ -161,7 +162,10 @@ def check_video():
     # a cut between two shots of an empty black background has nothing to change; every other cut must read
     empty = lambda sh: sh['bg'] == 'black' and not sh['chars'] and not sh['props']
     sh_at = {sh['start_f']: (P['shots'][i - 1] if i else None, sh) for i, sh in enumerate(P['shots'])}
-    planned = [f for f in CUT_STARTS if 0 < f < n - 2 and not in_chapter(f, 12) and not (sh_at[f][0] and empty(sh_at[f][0]) and empty(sh_at[f][1]))]
+    # the end screen is a full-frame page: cuts after it has faded in (+12 f) happen under it and cannot show
+    END_PAGE = [(e['start_f'] + 12, e['end_f']) for e in P['elements'] if e['type'] == 'end']
+    under_end = lambda f: any(a <= f < b for a, b in END_PAGE)
+    planned = [f for f in CUT_STARTS if 0 < f < n - 2 and not in_chapter(f, 12) and not under_end(f) and not (sh_at[f][0] and empty(sh_at[f][0]) and empty(sh_at[f][1]))]
     missed = []; on_frame = 0
     for f in planned:
         win = {k: float(d[k - 1]) for k in range(max(1, f - 2), min(n - 1, f + 3))}
@@ -181,6 +185,19 @@ def check_video():
     for s_ in P['shots']:
         if 'flash' in s_['fx']: explained.update(range(s_['start_f'], s_['start_f'] + 4))
         if 'siren' in s_['fx'] or 'rewind' in s_['fx'] or 'fire' in s_['fx']: explained.update(range(s_['start_f'], s_['end_f']))
+    # retention pattern interrupts drawn by the renderer (LifeStory.tsx RetentionFX), all derived from the plan:
+    # speed lines re-dealt every frame for 5 f after each punch, the 2-frame hit flash on the punchline stamps (music
+    # dips), whip-pan blur and light sweep, the burst behind gold time-jump labels, the comment card's modal blur
+    stamps = [e for e in P['elements'] if e['type'] == 'stamp']; dip_f = {d['f'] + 14 for d in P.get('music_dips', [])}
+    IMPACT_F = sorted(e['start_f'] + 2 for e in stamps if e['start_f'] in dip_f)
+    for pch in P.get('punches', []): explained.update(range(pch['f'] - 1, pch['f'] + 8))
+    for f_ in IMPACT_F: explained.update(range(f_ - 1, f_ + 4))
+    for s_ in P['shots']:
+        if s_.get('trans', {}).get('kind') == 'whip': explained.update(range(s_['start_f'] - 8, s_['start_f'] + 8))
+    GOLD = re.compile(r'(LATER|AGO|YEARS?|MONTHS?|WEEKS?|\bAGE\b|REWIND|RATING|/10|◀◀|\b(19|20)\d\d\b)')
+    for e in P['elements']:
+        if e['type'] == 'label' and GOLD.search(e['text'].upper()): explained.update(range(e['start_f'], e['start_f'] + 18))
+        if e['type'] == 'cta' and e.get('extra') == 'comment': explained.update(range(e['start_f'] - 3, e['start_f'] + 10)); explained.update(range(e['end_f'] - 8, e['end_f'] + 8))
     unplanned = sorted(k for k in spikes if k not in explained)
     save('cuts', {'pass': not missed and not unplanned, 'summary': f"{len(planned)} planned hard cuts: {on_frame} exactly on their frame, {len(planned) - len(missed) - on_frame} one frame off, {len(missed)} without a visible change; {len(unplanned)} unplanned jumps", 'missed': missed[:40], 'unplanned': unplanned[:40]})
 
@@ -191,6 +208,8 @@ def check_video():
     for a_, b_ in CHAP: allowed_black.update(range(a_, b_ + 1))
     for s_ in P['shots']:
         if s_['bg'] == 'black': allowed_black.update(range(s_['start_f'], s_['end_f']))
+    for e in P['elements']:
+        if e['type'] == 'end': allowed_black.update(range(e['end_f'] - 24, P['total_frames']))     # final fade to black
     blacks = [int(k) for k in np.nonzero(lum < 10)[0] if int(k) not in allowed_black]
     flashes, glitches = [], []
     for k in range(1, n - 1):
@@ -210,7 +229,7 @@ def check_video():
     for idx, it in enumerate(items):
         if it['k'] == 'el' and it['m'] == 'T':
             bbox[it['i']] = idx
-    cap = cv2.VideoCapture(FINAL)
+    cap = cv2.VideoCapture(FINAL); vw = int(v['width'])
     def frame_at(f):
         cap.set(cv2.CAP_PROP_POS_FRAMES, f); ok, im = cap.read(); return im if ok else None
     off = []; checked = 0
@@ -225,10 +244,11 @@ def check_video():
         im = cv2.imread(f'work/p2/probe/element-{idx:04d}.png')
         m = np.abs(im.astype(np.int16) - np.array([255, 0, 255], np.int16)).max(2) > 48
         if not m.any(): continue
-        ys, xs = np.nonzero(m); x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
-        f0 = e['start_f']
-        F = {f: frame_at(f) for f in (f0 - 2, f0 - 1, f0)}
-        c_on = float(np.abs(F[f0][y0:y1, x0:x1].astype(np.int16) - F[f0 - 1][y0:y1, x0:x1].astype(np.int16)).mean())
+        ys, xs = np.nonzero(m); sc = vw / m.shape[1]
+        x0, x1, y0, y1 = int(xs.min() * sc), int((xs.max() + 1) * sc), int(ys.min() * sc), int((ys.max() + 1) * sc)
+        f0 = e['start_f']; f_on = f0 + 1 if e['type'] == 'bubble' else f0
+        F = {f: frame_at(f) for f in (f0 - 2, f0 - 1, f0, f_on)}
+        c_on = float(np.abs(F[f_on][y0:y1, x0:x1].astype(np.int16) - F[f0 - 1][y0:y1, x0:x1].astype(np.int16)).mean())
         c_pre = float(np.abs(F[f0 - 1][y0:y1, x0:x1].astype(np.int16) - F[f0 - 2][y0:y1, x0:x1].astype(np.int16)).mean())
         checked += 1
         busy_before = (f0 - 1) in near_cut                      # a cut/settle the frame before: only require a change at f0
@@ -268,9 +288,11 @@ def check_audio():
     # SFX: (a) the mix log's sample offset equals the plan frame; (b) the stem starts sounding there (when the
     # moment before it is quiet, i.e. not overlapped by an earlier effect)
     sfx, _ = sf.read('work/p2/audio/sfx.wav', dtype='float32'); sfx = sfx.mean(1) if sfx.ndim > 1 else sfx
-    placed = {(c['kind'], c['f']): c['sample'] for c in json.load(open('work/p2/audio/mix_report.json'))['sfx']}
+    MR = json.load(open('work/p2/audio/mix_report.json'))
+    placed = {(c['kind'], c['f']): c['sample'] for c in MR['sfx']}
     spf = sr // FPS; off = []; overlapped = 0
-    for c in P['sfx']:
+    synth = [c for c in P['sfx'] if (c['kind'], c['f']) in placed or not P.get('sfx_rich')]   # library mixes keep a few synth kinds
+    for c in synth:
         s0 = placed.get((c['kind'], c['f']))
         if s0 is None or s0 != int(round(c['f'] / FPS * sr)):
             off.append(dict(kind=c['kind'], f=c['f'], issue=f'placed at sample {s0}')); continue
@@ -284,10 +306,48 @@ def check_audio():
         pre = float(np.sqrt((sfx[max(0, s0 - 2 * spf):s0] ** 2).mean() + 1e-12)); post = float(np.sqrt((sfx[s0:s0 + 2 * spf] ** 2).mean() + 1e-12))
         if pre > 0.3 * post: overlapped += 1; continue
         if post < 1e-4: off.append(dict(kind=c['kind'], f=c['f'], issue='silent at its frame'))
+    # library cues (p03c): (a) logged on the sample of their frame; (b) in each cue's own slice of its file, the
+    # loudest 10 ms (its attack peak) sits within +-1 frame of the sync point; (c) in the library stem, an isolated
+    # cue (no other cue within 0.6 s) is loudest within +-1 frame of its frame
+    lib_off, lib_iso, lib_iso_ok = [], 0, 0
+    if P.get('sfx_rich'):
+        CAT = {r['path']: r for r in json.load(open('work/sfx_lib/catalog.json'))['files']}
+        logged = {(c['event'], c['f']): c['sample_peak'] for c in MR.get('sfx_library', [])}
+        stem, _ = sf.read('work/p2/audio/sfx_library.wav', dtype='float32'); stem = stem.mean(1) if stem.ndim > 1 else stem
+        hop = sr // 100
+        def env10(x):
+            k = len(x) // hop; return np.sqrt((x[:k * hop].reshape(k, hop) ** 2).mean(1) + 1e-12)
+        cues = P['sfx_rich']
+        def span(c):   # seconds where a cue actually sounds (a peak-synced cue starts pre_s before its frame)
+            t = c['f'] / FPS
+            return (t, t + (c.get('post_s') or 2.0)) if c.get('sync') == 'onset' else (t - (c.get('pre_s') or 0.4), t + (c.get('post_s') or 0.6))
+        spans = [span(c) for c in cues]
+        for c in cues:
+            sp = logged.get((c['event'], c['f']))
+            if sp is None or sp != int(round(c['f'] / FPS * sr)): lib_off.append(dict(event=c['event'], f=c['f'], issue=f'logged at sample {sp}')); continue
+            if c.get('sync') == 'onset': continue
+            r = CAT[c['path']]; x2 = np.fromfile(r['cache'], np.float32).reshape(-1, 2)
+            th = ((c.get('pan') or 0.0) + 1) * np.pi / 4; x = (x2 * np.array([np.cos(th), np.sin(th)], np.float32) * np.sqrt(2)).mean(1)   # as heard after panning
+            pk = int(r['onset_ms'] / 1000 * sr); a0 = max(0, pk - int((c.get('pre_s') or 0.4) * sr)); b0 = min(len(x), pk + int((c.get('post_s') or 0.6) * sr))
+            e = env10(x[a0:b0]); t_pk = a0 + int(np.argmax(e)) * hop + hop // 2
+            if c.get('pan'): pk = t_pk                       # the mixer aligns a panned cue on its panned peak
+            if abs(t_pk - pk) / sr * FPS > 1.0: lib_off.append(dict(event=c['event'], f=c['f'], file=os.path.basename(c['path']), issue=f'slice peak {(t_pk - pk) / sr * 1000:+.0f} ms from its sync point'))
+            # stem check only where it can be told apart: no other cue sounding inside the +-0.5 s window, and an
+            # attack peak >= 3 dB above the slice 100 ms either side (a flat whoosh plateau has no single peak)
+            t = c['f'] / FPS; ci = cues.index(c)
+            alone = not any(j != ci and a_ < t + 0.5 and b_ > t - 0.5 and cues[j]['event'] != 'ambience' for j, (a_, b_) in enumerate(spans))
+            ip = int(np.argmax(e)); ed = 20 * np.log10(e)
+            rest = np.r_[ed[max(0, ip - 15):max(0, ip - 3)], ed[ip + 4:ip + 16]]          # 40-150 ms either side
+            distinct = len(rest) > 0 and ed[ip] - rest.max() >= 1.5                         # one clear attack peak
+            if c['event'] != 'ambience' and alone and distinct:
+                lib_iso += 1; s0 = int(round(c['f'] / FPS * sr)); w0 = max(0, s0 - sr // 2)
+                e = env10(stem[w0:s0 + sr // 2]); t_st = w0 + int(np.argmax(e)) * hop + hop // 2
+                if abs(t_st - s0) / sr * FPS <= 1.0 + 0.3: lib_iso_ok += 1          # +-1 frame (+ the 10 ms envelope bin)
+                else: lib_off.append(dict(event=c['event'], f=c['f'], file=os.path.basename(c['path']), issue=f'stem peak {(t_st - s0) / sr * FPS:+.2f} f from its frame'))
     dur_ok = abs(len(a) / sr - P['total_frames'] / FPS) < 1 / FPS
-    ok = abs(L - ref_L) <= 1.0 and tp <= -1.0 + 0.05 and abs(lag_ms) <= 1000 / FPS / 2 and not off and dur_ok
-    save('audio', {'pass': ok, 'summary': f"loudness {L:.2f} LUFS (reference {ref_L:.2f}, +-1 LU), true peak {tp:.2f} dBTP (reference {ref.get('true_peak_dbfs')}), side/mid {sm:.3f} (reference {ref.get('side_to_mid_rms_ratio')}), L/R corr {corr:.3f} (reference {ref.get('lr_correlation')}), A/V lag {lag_ms:+.2f} ms vs the master, duration {len(a) / sr:.3f} s vs picture {P['total_frames'] / FPS:.3f} s, {len(P['sfx']) - len(off)}/{len(P['sfx'])} SFX on their frame ({overlapped} start under an earlier effect)",
-                   'lufs': round(L, 2), 'ref_lufs': ref_L, 'side_mid': round(sm, 4), 'lr_corr': round(corr, 4), 'true_peak_dbtp': tp, 'lag_ms': round(lag_ms, 3), 'sfx_off': off})
+    ok = abs(L - ref_L) <= 1.0 and tp <= -1.0 + 0.05 and abs(lag_ms) <= 1000 / FPS / 2 and not off and not lib_off and dur_ok
+    save('audio', {'pass': ok, 'summary': f"loudness {L:.2f} LUFS (reference {ref_L:.2f}, +-1 LU), true peak {tp:.2f} dBTP (reference {ref.get('true_peak_dbfs')}), side/mid {sm:.3f} (reference {ref.get('side_to_mid_rms_ratio')}), L/R corr {corr:.3f} (reference {ref.get('lr_correlation')}), A/V lag {lag_ms:+.2f} ms vs the master, duration {len(a) / sr:.3f} s vs picture {P['total_frames'] / FPS:.3f} s, {len(synth) - len(off)}/{len(synth)} synth SFX on their frame ({overlapped} start under an earlier effect); library: {len(P.get('sfx_rich', [])) - len(lib_off)}/{len(P.get('sfx_rich', []))} cues on their frame with their attack peak within +-1 f, {lib_iso_ok}/{lib_iso} isolated cues peak within +-1 f in the stem",
+                   'lufs': round(L, 2), 'ref_lufs': ref_L, 'side_mid': round(sm, 4), 'lr_corr': round(corr, 4), 'true_peak_dbtp': tp, 'lag_ms': round(lag_ms, 3), 'sfx_off': off, 'library_off': lib_off[:60]})
     os.remove(tmp)
 
 

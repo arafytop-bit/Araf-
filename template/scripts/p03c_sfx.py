@@ -19,6 +19,10 @@ FILES = {r['path']: r for r in C['files']}
 def pool(cat, dmin=0.0, dmax=99.0, n=8, onset_max=99.0):
     out = [p for p in C['by_category'].get(cat, []) if dmin <= FILES[p]['dur_s'] <= dmax and FILES[p]['onset_ms'] / 1000 <= onset_max and FILES[p]['lufs'] > -40]
     return out[:n]
+def named(*prefixes):     # measured picks from this library by file name (prefix match); [] when the library lacks them
+    return [r['path'] for pre in prefixes for r in C['files'] if r['name'].startswith(pre)]
+# CLAP put whooshes into several story-action classes (fire, water, radio, ...): those actions use name-verified files
+# first and fall back to the class pool for another library
 POOLS = {
     'cut': pool('whoosh_soft', 0.3, 3.5, 6, 1.3) + pool('swish_tiny', 0.15, 1.6, 3),
     'whip': pool('whoosh_whip', 0.3, 1.6, 8, 0.6),
@@ -31,16 +35,18 @@ POOLS = {
     'reverse': pool('reverse', 0.4, 2.2, 8, 1.6),
     'riser': pool('riser', 1.0, 11.0, 6) + pool('reverse', 1.2, 4.0, 4),
     'typing': pool('typing', 0.5, 30.0, 4),
-    'ticking': pool('ticking', 0.4, 30.0, 4),
+    'ticking': named('ES_Designed, Fast High Pitch Clock Ticking') or pool('ticking', 0.4, 30.0, 4),
     'chime': pool('chime_bright', 0.3, 4.0, 5),
     'ding': pool('ding_notify', 0.2, 3.0, 8),
-    'paper': pool('paper', 0.2, 4.0, 5),
+    # the CLAP 'paper' class also caught whooshes: page / scroll moments use the measured paper rustle (its loudest
+    # stretch sits at the catalog onset, 2.6 s), falling back to the class pool for other libraries
+    'paper': [r['path'] for r in C['files'] if r['name'] in ('Paper movement.wav',)] or pool('paper', 0.2, 4.0, 5),
     'cash': pool('cash', 0.3, 6.0, 3),
-    'shutter': pool('shutter', 0.1, 3.0, 2),
+    'shutter': named('Soundkrampf - Retro Devices - Digital Camera Shutter') or pool('shutter', 0.1, 3.0, 2),
     'glass': pool('glass', 0.3, 6.0, 3),
-    'fire': pool('fire', 0.3, 8.0, 3),
-    'water': pool('water', 0.3, 6.0, 3),
-    'radio': pool('radio', 0.2, 3.0, 4),
+    'fire': named('WHOOSH FIRE') or pool('fire', 0.3, 8.0, 3),
+    'water': named('Air Woosh Underwater.mp3') or pool('water', 0.3, 6.0, 3),
+    'radio': named('radio beep', 'radio switch') or pool('radio', 0.2, 3.0, 4),
     'slowmo': pool('slowmo', 0.5, 8.0, 3),
     'gun': pool('gun', 0.2, 3.0, 2),
     'wind': pool('wind', 2.0, 120.0, 3),
@@ -81,18 +87,18 @@ for e in P['elements']:
     elif t == 'banner': add('chime', f0 + 1, -11, 'banner', pre=0.05, post=1.6); add('reframe', f0, -18, 'banner-sweep', pre=0.3, post=0.3)
     elif t == 'title': add('reverse', f0 + 6, -16, 'title', pre=1.2, post=0.2)
     elif t == 'choice': add('click', f0 + 2, -12, 'choice', pre=0.02, post=0.4)
-    elif t == 'end': add('chime', f0 + 2, -12, 'end', pre=0.05, post=2.0); add('paper', f0, -16, 'end-page', pre=0.05, post=1.0)
+    elif t == 'end': add('chime', f0 + 2, -12, 'end', pre=0.05, post=2.0); add('paper', f0, -8, 'end-page', pre=0.25, post=1.0)
     elif t == 'cta' and e.get('extra') == 'comment':
         for k in range(3): add('pop', f0 + 8 + 9 * k, -17, 'cta-row', pre=0.03, post=0.4)
     elif t == 'cta' and e.get('extra') == 'join':
-        add('paper', f0, -15, 'scroll', pre=0.05, post=1.0)
+        add('paper', f0, -8, 'scroll', pre=0.25, post=1.0)
         if e.get('press_f'): add('click', e['press_f'], -9, 'subscribe-press', pre=0.02, post=0.4); add('chime', e['press_f'] + 3, -14, 'subscribed', pre=0.05, post=1.2)
 # chapter cards: riser into the card text, a hit when it lands; the storybook gets a page sound
 for c in P['chapters']:
     land = c['start_f'] + 11
     add('riser', land, -14, 'card-riser', pre=1.6, post=0.15)
     add('boom', land, -11, 'card-hit', pre=0.05, post=1.8)
-    if c.get('storybook'): add('paper', c['start_f'] + 2, -12, 'book', pre=0.05, post=1.2)
+    if c.get('storybook'): add('paper', c['start_f'] + 2, -6, 'book', pre=0.25, post=1.2)
 # story actions from shot fx and props
 for sh in P['shots']:
     f0 = sh['start_f']

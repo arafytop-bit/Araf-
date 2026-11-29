@@ -125,6 +125,7 @@ for bi, b in enumerate(BEATS):
     li = 0
     for e in b['el']:
         typ, anchor, text = e[0], e[1], e[2]; extra = e[3] if len(e) > 3 else None
+        if typ == 'cta' and extra is None: extra = text          # ('cta', anchor, 'comment' | 'join'): the kind rides in extra
         aw = None
         if anchor is None:
             f0 = bstart + 50 if bi == 0 else bstart + 8
@@ -147,6 +148,12 @@ for bi, b in enumerate(BEATS):
                     if g0 >= shot_at(f0)['start_f'] + 2:
                         el.update(start_f=g0, end_f=g1, anchor_word=cw['text'], anchor_f=cw['start_f'], reanchored_from=aw['text'])
                         if g1 - g0 >= MIN_EL: break
+                if el['end_f'] - el['start_f'] < MIN_EL and OFF[typ] > 0:
+                    # no earlier word in the sentence (a one-word sentence like "Dream."): land on the keyword's onset
+                    # instead of onset + offset, so the element still reads (the offset only ever shrinks)
+                    g0 = el['anchor_f']; g1 = span(typ, g0, bend)
+                    if g0 >= shot_at(f0)['start_f'] + 2 and g1 - g0 > el['end_f'] - el['start_f']:
+                        el.update(start_f=g0, end_f=g1, offset_f=0, offset_reduced_from=OFF[typ])
                 reanchored.append(dict(text=text, keyword=aw['text'], now_on=el['anchor_word'], dur_f=el['end_f'] - el['start_f']))
         if typ == 'list': el['index'] = li; el['of'] = sum(1 for x in b['el'] if x[0] == 'list'); li += 1
         if typ == 'cta' and extra == 'join':      # the subscribe button is pressed on the word "subscribe..."

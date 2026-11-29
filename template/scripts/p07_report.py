@@ -12,19 +12,30 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else 'work/p2/REPORT.md'
 J = lambda p: json.load(open(p)) if os.path.exists(p) else {}
 proc = J('work/p2/vo/processing.json'); al = J('work/p2/align_report.json'); tb = J('work/p2/align_tiebreak.json')
 P = J('work/p2/edit_plan.json'); mix = J('work/p2/audio/mix_report.json').get('report', {}); chk = J('work/p2/checks/report.json')
+PROJ = J('template/input/project.json')
 ref_mix = J('analysis/data/audio_summary.json').get('stems', {}).get('mix', {})
 FPS = P.get('fps', 30)
+tight = J('work/p2/vo/tighten.json').get('summary', {})
+VW, VH = 2560, 1440
+if os.path.exists('work/p2/final.mp4'):
+    import subprocess
+    try:
+        st = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', 'work/p2/final.mp4'], capture_output=True, text=True).stdout)['streams'][0]
+        VW, VH = st['width'], st['height']
+    except Exception:
+        pass
 L = []
 L += ['# Phase 2 delivery report', '']
 L += ['## Deliverables', '',
-      f"- **Video:** `work/p2/final.mp4`: H.264 High, yuv420p, 1920x1080, 30 fps, AAC 48 kHz. {P['total_frames']} frames, {P['total_frames'] / FPS:.1f} s.",
+      f"- **Video:** `work/p2/final.mp4`: H.264 High, yuv420p (BT.709), {VW}x{VH}, 30 fps, AAC 48 kHz. {P['total_frames']} frames, {P['total_frames'] / FPS:.1f} s.",
+      '- **Captions:** `work/p2/captions.srt` (none burned in; frame-accurate, one cue per sentence, at most 2 lines of 42 characters).',
       '- **Template command:** `bash template/run.sh template/input/project.json template/input/beats.py`. See `template/README.md`.',
       '- **Project folder:** this repository: `template/` (pipeline + inputs), `render/` (Remotion composition, character/scene/element kits), `analysis/` (reference measurements and rules).', '']
 
 # voice
 a = proc.get('applied', {})
 L += ['## What was applied to your voice', '',
-      'Nothing was cut, stretched or pitch-shifted. Pauses were not trimmed. Silence was only added between takes and before each chapter card.', '',
+      ('Nothing inside a word was cut, stretched or pitch-shifted. ' + (f"Pauses between sentences were shortened to {tight['target_gap_s']} s (your choice), {tight['tightened']} of {tight['gaps']}, cutting only inside real silence (10 ms frames under -55 dBFS, 30 ms margins, 8 ms crossfades): {tight['removed_s']} s removed in total, {tight['kept']} pauses already short or without a long enough silent stretch were kept. The pause after the cold open keeps {tight['title_gap_s']} s for the title. " if tight else 'Pauses were not trimmed. ') + 'Silence was only added between takes and before each chapter card.'), '',
       '| Stage | Setting |', '|---|---|',
       f"| Gain | {a.get('gain_db', 0):+.2f} dB (to the reference's active speech level) |",
       f"| High-pass | {a.get('highpass_hz')} Hz, 12 dB/oct |",
@@ -61,7 +72,15 @@ L += ['## Edit plan', '',
       f"There are {len(P.get('chapters', []))} chapter cards.",
       '- Elements: ' + ', '.join(f'{v} {k}' for k, v in ce.most_common()) + '.',
       f"- {len(re_)} elements whose keyword ended a sentence right before a cut were moved back up to 3 words in the same sentence so they stay on screen at least 16 f: " + ', '.join(f"{e['text']} ({e['reanchored_from']} -> {e['anchor_word']})" for e in re_) + '.',
-      '- SFX: ' + ', '.join(f'{v} {k}' for k, v in cs.most_common()) + '.', '']
+      '- SFX: ' + ', '.join(f'{v} {k}' for k, v in cs.most_common()) + '.']
+subs = sum(len(sh.get('subs') or []) - 1 for sh in P.get('shots', [])); whips = sum(1 for sh in P.get('shots', []) if (sh.get('trans') or {}).get('kind') == 'whip')
+chg = sorted({sh['start_f'] for sh in P['shots']} | {x['f'] for sh in P['shots'] for x in (sh.get('subs') or [])} | {e['start_f'] for e in P['elements']})
+gp = sorted(b - a for a, b in zip(chg, chg[1:])); mins = P['total_frames'] / FPS / 60
+L += [f"- Pacing: {subs} reframes inside long shots, {whips} whip pans, {len(P.get('punches', []))} punch-ins: {len(chg) / mins:.1f} visual changes per minute, a new picture every {gp[len(gp) // 2] / FPS:.2f} s (median)."]
+if P.get('sfx_rich'):
+    cr = Counter(c['event'] for c in P['sfx_rich'])
+    L += [f"- Sound design from your library: {len(P['sfx_rich'])} cues ({len(P['sfx_rich']) / mins:.1f}/min): " + ', '.join(f'{v} {k}' for k, v in cr.most_common(14)) + '. Every file was auditioned with CLAP plus measurements (`work/sfx_lib/catalog.md`); each cue lands its attack peak on its frame.']
+L += ['']
 
 # mix
 L += ['## Mix', '', '| | Ours | Reference |', '|---|---|---|',
@@ -84,19 +103,21 @@ if chk:
 # differences from the reference (design decisions; numbers from this run)
 gaps = [g['len_f'] for g in P.get('gaps', [])]
 L += ['## How it differs from the reference, and why', '',
-      "1. **Art.** Characters, scenes and props are drawn in code as flat outlined vector art. They match the reference's style tokens (outline colour and weight, cel shadow and highlight, palette) but are simpler than its hand illustration. Why: no AI images (your call) and no traced art (style only).",
-      '2. **Setting and HUD.** Leonida and Liberty City skylines, palms, neon, GTA-style wanted stars and MISSION banners replace the reference\'s Western scenery, honor meter and signage. Why: the subject.',
-      "3. **Music.** A synthesized synthwave bed (pads, bass, drum machine, arps) replaces the reference's acoustic Western score. It keeps the same tempo range (106-124 BPM), the same per-section cue changes, 3 dB ducking and dips before punchlines. The hook (D major, 106 BPM) and the prologue (G major, 120 BPM) follow the reference's opening cues. Why: no reused music, which gets claimed, and the subject's 80s-Miami tone.",
-      '4. **SFX.** Every effect is synthesized (stamp hits, sirens, booms, risers, cash, rewind) and placed by the reference\'s rules (R8). Why: no lifted audio.',
-      f"5. **Opening narration.** Sentences 1-{(proc.get('scratch') or {}).get('sentences', [0, 0])[1] + 1} use the scratch narrator, because the uploaded takes start later. Why: that take is missing. The README gives the one-step swap.",
-      f"6. **Length and structure.** {P['total_frames'] / FPS:.1f} s with {len([c for c in P['chapters'] if not c['storybook']])} chapters and a mid-roll ask, against 557.7 s with 9 chapters. Why: your script.",
-      f"7. **Chapter pauses.** {len(gaps)} silences of {min(gaps) if gaps else 0}-{max(gaps) if gaps else 0} f were inserted before the chapter cards, so each card plays in narration-free time (R11). Why: the format. Your voice itself is untouched.",
-      f"8. **Cut rate.** {len(P['shots']) / (P['total_frames'] / FPS / 60):.1f} cuts/min against ~21.6. Why: one shot per sentence (R1), and your sentences average {P['total_frames'] / FPS / (max(w['sent'] for w in P['words']) + 1):.1f} s against the reference's 3.0 s.",
-      f"9. **Element timing.** {len(re_)} elements start 1-3 words before their keyword. Why: the keyword was the last word before a fast cut, and the element would otherwise flash for 8-15 frames.",
-      "10. **Safe areas.** The hero-title block sits 50 px higher, the poster paper is 8% smaller (so the REWARD line rises), and the end-screen buttons sit higher. Why: your rule that no text may sit in YouTube's caption and progress-bar band. The reference puts some text there.",
-      '11. **Element exits.** Elements hard-cut at the shot change, like the reference. An element that ends mid-shot fades over 3 frames (the reference uses a 2-frame ghost).',
-      '12. **Framing.** Close-ups are framed in code (1.5x on a character). Every cut changes the framing: wide, close-up on each character in turn, or a tight reframe on props. A close-up widens to keep the scene\'s props and characters whole. The push-in eases out on long holds (max +7%).',
-      '13. **Mid-roll and ending.** The mid-roll is a comment prompt with invented handles, then JOIN / SUBSCRIBE. The film ends on your two-endings question as a choice card, where the reference ends on a subscribe loop. Why: your script.', '']
+      "1. **Art and depth.** Characters, scenes and props are drawn in code as flat outlined vector art in the reference's style tokens (outline colour and weight, cel shadow, palette). On top of that every scene is built as 6-9 depth planes under one camera (2.5D parallax), with depth of field on close-ups, a per-scene colour grade and rim light on the characters. The reference pans flat 2D paintings. Why: your brief (premium 2.5D, better than the reference), no AI images (your call) and no traced art.",
+      "2. **Animation.** Characters breathe, blink, dart their eyes, tilt and nod on stressed words, talk on their speech bubbles and gesture per pose; every element has idle micro-motion (bob, breathe, light sweeps). The reference holds characters mostly still between cuts. Why: your brief (real animation, many micro-movements).",
+      '3. **Setting and HUD.** Leonida and Liberty City skylines, palms, neon, GTA-style wanted stars and MISSION banners replace the reference\'s Western scenery, honor meter and signage. The banner sits in the lower third so it never crosses a face. Why: the subject.',
+      ("4. **Music.** Your licensed tracks are the bed." if PROJ.get('music') else "4. **Music.** A synthesized synthwave bed (pads, bass, drum machine, arps) stands in for your licensed tracks until you send them (add them under `music` in `project.json` and run the template again). It keeps the reference's tempo range, per-section cue changes, 3 dB ducking and dips before punchlines.") + " Why: no reused music, which gets claimed.",
+      (f"5. **SFX.** {len(P.get('sfx_rich', []))} cues from your own library, retention-heavy ({len(P.get('sfx_rich', [])) / (P['total_frames'] / FPS / 60):.0f}/min: every cut, reframe, pop-in and story action has its sound), plus three synthesized layers kept for weight (stamp body, siren, boom). Why: your choice of a retention-heavy mix; no lifted audio." if P.get('sfx_rich') else "5. **SFX.** Every effect is synthesized and placed by the reference's rules (R8). Why: no lifted audio."),
+      (f"6. **Pauses.** Pauses between sentences were tightened to {tight.get('target_gap_s')} s ({tight.get('removed_s')} s removed), where the reference keeps natural pauses. Why: your choice (fast pacing). No word was touched." if tight else "6. **Pauses.** Kept as recorded."),
+      f"7. **Length and structure.** {P['total_frames'] / FPS:.1f} s with {len([c for c in P['chapters'] if not c['storybook']])} chapters and a mid-roll ask, against 557.7 s with 9 chapters. Why: your script.",
+      f"8. **Chapter pauses.** {len(gaps)} silences of {min(gaps) if gaps else 0}-{max(gaps) if gaps else 0} f were inserted before the chapter cards, so each card plays in narration-free time (R11). Why: the format. Your voice itself is untouched.",
+      f"9. **Pacing.** {len(P['shots']) / (P['total_frames'] / FPS / 60):.1f} cuts/min against ~21.6, plus {subs} planned reframes, {whips} whip pans and {len(P.get('punches', []))} punch-ins: a new picture every {gp[len(gp) // 2] / FPS:.2f} s (median). Why: your choice (a new visual every ~1.5-2 s).",
+      "10. **Retention beats.** Speed lines on every punch-in, a 2-frame hit flash on the punchline stamps (after the music dips), a light sweep through each whip pan, a burst behind time-jump labels, chapter-progress pips after each card, and a blurred, dimmed scene under the comment card. None of these are in the reference. Why: your brief (extreme retention).",
+      f"11. **Element timing.** {len(re_)} elements start 1-3 words before their keyword. Why: the keyword was the last word before a fast cut, and the element would otherwise flash for 8-15 frames.",
+      "12. **Safe areas and faces.** The hero-title block sits 50 px higher, the poster paper is 8% smaller, the end-screen buttons sit higher, and lists shown off the poster sit in the lower band. Before each top label lands, the camera tilts (and eases out when a prop must stay in frame) so no head or hair tip touches the text; foreground dressing is re-placed per set-up so it never covers a face. Why: your rule that no text may sit in YouTube's caption and progress-bar band, and faces stay readable. The reference puts some text there.",
+      '13. **Element exits.** Elements hard-cut at the shot change, like the reference. An element that ends mid-shot fades over 3 frames (the reference uses a 2-frame ghost).',
+      "14. **Captions and resolution.** No burned-in captions; a frame-accurate .srt is delivered instead (your choice). 2560x1440 (your choice); the reference you sent was a 480p copy for analysis.",
+      '15. **Mid-roll and ending.** The mid-roll is a comment prompt with invented handles (the scene blurs behind it), then JOIN / SUBSCRIBE. The film ends on your two-endings question as a choice card, where the reference ends on a subscribe loop. Why: your script.', '']
 
 open(OUT, 'w').write('\n'.join(L) + '\n')
 print(OUT)

@@ -33,13 +33,16 @@ export const camFromAffine = (s: number, tx: number, ty: number, roll = 0): Cam 
 
 // Depth of field: blur grows with |d - focus| * aperture (px in 1920-space). Keep total blurred planes per frame
 // small (each blur is a full-frame raster pass on a CPU renderer).
-export const ParallaxStage: React.FC<{cam: Cam; layers: Layer[]; focus?: number; aperture?: number}> = ({cam, layers, focus = 1, aperture = 0}) => (
+// fgCam (optional) drives the foreground planes (d > 1): a camera with the shot's framing offset taken out and the
+// moves kept, so frame dressing (palms, plants, lamp posts) hugs the frame edges on every set-up instead of sweeping
+// across a face when the camera frames a character near the edge of the set.
+export const ParallaxStage: React.FC<{cam: Cam; layers: Layer[]; focus?: number; aperture?: number; fgCam?: Cam}> = ({cam, layers, focus = 1, aperture = 0, fgCam}) => (
   <g>
     {[...layers].sort((a, b) => a.d - b.d).map((L, i) => {
       const b = (L.blur ?? 0) + aperture * Math.abs(L.d - focus);
       return (
         <g key={L.name ?? i} style={{filter: b >= 0.4 ? `blur(${b.toFixed(2)}px)` : undefined, mixBlendMode: L.blend}} opacity={L.opacity}>
-          <g transform={layerTransform(cam, L.d)}>{L.node}</g>
+          <g transform={layerTransform(L.d > 1 && fgCam ? fgCam : cam, L.d)}>{L.node}</g>
         </g>
       );
     })}

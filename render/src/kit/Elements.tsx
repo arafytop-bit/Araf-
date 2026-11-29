@@ -320,8 +320,9 @@ export const Banner: React.FC<{t: number; left: number; text: string}> = ({t, le
   const ph = seedOf('bn' + text), e = idleIn(t, 8, 12), bs = 1 + e * 0.006 * wave(t, 104, ph);
   const u = sweepAt(t, 8, 60 + Math.round(12 * ph), 18), id = gid('bn', text, u), xa = 960 - tw / 2, xb = 960 + tw / 2;
   const tp = {x: 960, y: 490, textAnchor: 'middle', fontFamily: 'Bitter', fontWeight: 900, fontSize: fs, strokeWidth: 8, paintOrder: 'stroke', letterSpacing: '0.05em'};
+  // lower third (band 620-820): faces sit in the upper half of every framing, so the band never crosses a face
   return (
-    <g opacity={op}>
+    <g opacity={op} transform="translate(0 290)">
       <clipPath id="bannerClip"><rect x={960 - 960 * wipe} y={300} width={1920 * wipe} height={260} /></clipPath>
       <g clipPath="url(#bannerClip)"><rect x={0} y={330} width={1920} height={200} fill="#0e0c10" opacity={0.86} />
         {u >= 0 && <g className="probe-skip"><defs><Sheen id={id + 'b'} u={u} xa={xa} xb={xb} cy={455} band={190} pad={260} a={0.1} color="#ffe9b0" /></defs><rect x={0} y={330} width={1920} height={200} fill={`url(#${id}b)`} /></g>}

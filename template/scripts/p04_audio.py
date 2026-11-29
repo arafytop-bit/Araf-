@@ -242,6 +242,11 @@ if RICH:
         seg[-fo:] *= np.linspace(1, 0, fo)[:, None]
         pan = float(c.get('pan') or 0.0); th = (pan + 1) * np.pi / 4
         seg = seg * np.array([np.cos(th), np.sin(th)], np.float32) * np.sqrt(2) * 10 ** (c['gain_db'] / 20)
+        if c.get('sync') != 'onset' and pan:
+            # panning a stereo file weights one channel: align the loudest 10 ms of what is actually heard (the panned
+            # mono sum, the catalog's measure for an unpanned cue) on the frame
+            h = SR // 100; k = len(seg) // h
+            if k: ev = np.sqrt((seg[:k * h].mean(1).reshape(k, h) ** 2).mean(1)); dst = f2s(c['f']) - (int(np.argmax(ev)) * h + h // 2)
         s0, s1 = max(0, dst), min(N, dst + len(seg))
         if s1 <= s0: continue
         rich[s0:s1] += seg[s0 - dst:s1 - dst]

@@ -13,6 +13,9 @@ import {NameTag, Label, Stamp, Bubble, ListItem, WantedStars, Banner, Counter, H
 import {Cam, Layer, ParallaxStage, layerTransform, toScreen} from './kit/Parallax';
 import {sceneLayers} from './kit/layers';
 import {POSTER_SCENES, POSTER_T as POSTER_PAPER_T} from './kit/layers/Poster';
+import {GradeOverlay, rimFilterDefs, rimFilter, ContactShadow} from './kit/Grade';
+import {ImpactFrame, SpeedLines, LightSweep, ProgressPips, KeywordPop} from './kit/Retention';
+import {SAFE, textW, fitSize} from './kit/Elements';
 
 const PL: any = plan;
 // Bitmaps are SVG <image>s, which do not hold the frame while they load: fetch + decode them all before any tab
@@ -158,7 +161,7 @@ const Chars: React.FC<{sh: any; f: number}> = ({sh, f}) => (
     const head = {tilt: 3.2 * Math.sin(f / 30 * 0.45 * 6.283 + ph) + (hero ? -2.5 * beat : 0) + (b ? 2 * Math.sin(tk * 0.4) : 0), nod: -5 * beat + 1.4 * Math.sin(f / 30 * 0.7 * 6.283 + ph), brow: 5 * beat};
     const arm = {t: f / 30 + ph, amp: hero ? 1 : 0.55, beat};
     const bounce = -6 * beat * (hero ? 1 : 0.5);
-    return <g key={i} transform={`translate(${x} ${sz.y + breathe + enter + bounce}) rotate(${sway} 0 420) scale(${sz.s * pulse} ${sz.s * (2 - pulse)})`}><Character lk={lk} expr={c.expr} pose={c.pose} flip={c.flip} blink={blink} look={saccade(f, seed)} talk={talk} head={head} arm={arm} /></g>;
+    return <g key={i} transform={`translate(${x} ${sz.y + breathe + enter + bounce}) rotate(${sway} 0 420) scale(${sz.s * pulse} ${sz.s * (2 - pulse)})`}><g filter={rimFilter(sh.bg, x)}><Character lk={lk} expr={c.expr} pose={c.pose} flip={c.flip} blink={blink} look={saccade(f, seed)} talk={talk} head={head} arm={arm} /></g></g>;
   })}</g>
 );
 
@@ -174,7 +177,6 @@ const FX: React.FC<{fx: string[]; t: number; f: number}> = ({fx, t, f}) => (
     {fx.includes('flash') && t < 3 && <rect x={0} y={0} width={1920} height={1080} fill="#fff6e6" opacity={[0.92, 0.6, 0.28][t]} />}
     {fx.includes('rewind') && <g>{Array.from({length: 18}).map((_, i) => <rect key={i} x={0} y={((i * 67 + f * 23) % 1140) - 30} width={1920} height={6 + (i % 3) * 4} fill="#ffffff" opacity={0.12} />)}<rect x={0} y={(f * 41) % 1080} width={1920} height={40} fill="#ffffff" opacity={0.08} /></g>}
     {fx.includes('splash') && t < 40 && <g>{[0, 1, 2].map((k) => <ellipse key={k} cx={960} cy={900} rx={(t + k * 6) * 22} ry={(t + k * 6) * 7} fill="none" stroke="#e8f6ff" strokeWidth={10 - k * 3} opacity={Math.max(0, 1 - (t + k * 6) / 40)} />)}</g>}
-    {fx.includes('glass') && <g><rect x={900} y={0} width={120} height={1080} fill="#bfe0f0" opacity={0.28} stroke="#130b01" strokeWidth={6} /><path d="M 920,80 L 990,10 M 930,240 L 1010,160" stroke="#ffffff" strokeWidth={10} opacity={0.4} /></g>}
   </g>
 );
 
@@ -212,9 +214,18 @@ function baseCam(sh: any, fr: Fr): Cam {
 const ease = (u: number) => 0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, Math.max(0, u)));
 const SHOTS: any[] = PL.shots;
 const nextShot = (sh: any) => SHOTS[sh.id + 1];
-type CamState = {cam: Cam; whipX: number; smear: number; shake: number[]; aperture: number};
+// top labels (Elements.tsx Label geometry): text bottom on screen and half width, for the camera's make-room tilt
+// measured lazily: canvas text metrics are only right once the real fonts are loaded (kept from then on)
+const fontsIn = () => typeof document !== 'undefined' && !!document.fonts && document.fonts.check('800 64px "Alegreya Sans"');
+function lazyFonts<T>(make: () => T): () => T { let v: T | null = null; return () => { if (v) return v; const r = make(); if (fontsIn()) v = r; return r; }; }
+const LABEL_ROOM_ALL = lazyFonts(() => PL.elements.filter((e: any) => e.type === 'label').map((e: any) => {
+  const size = fitSize(e.text, 'Alegreya Sans', 800, 64, 1400, 0.03), w = textW(e.text, 'Alegreya Sans', 800, size, 0.03);
+  const y = Math.max(160, SAFE.y0 + 8 + 0.76 * size + 0.15 * w / 2);
+  return {s: e.start_f as number, e: e.end_f as number, bottom: y + 0.22 * size + 8 + 0.02 * w, hw: w / 2 + 16};
+}) as {s: number; e: number; bottom: number; hw: number}[]);
+type CamState = {cam: Cam; whipX: number; smear: number; shake: number[]; aperture: number; fg: Cam};
 function camAt(sh: any, f: number): CamState {
-  const {sub, s0, s1} = segAt(sh, f); let {cx, cy, z} = baseCam(sh, sub.frame ?? {kind: 'wide', focus: null});
+  const {sub, s0, s1} = segAt(sh, f), b0 = baseCam(sh, sub.frame ?? {kind: 'wide', focus: null}); let {cx, cy, z} = b0;
   const u = ease((f - s0) / Math.max(1, s1 - s0)), m = sh.bg === 'poster' ? {type: 'static', amount: 0} : (sub.move ?? {type: 'static', amount: 0});
   if (m.type === 'truckR') cx += m.amount * (u - 0.5) / z; else if (m.type === 'truckL') cx -= m.amount * (u - 0.5) / z;
   else if (m.type === 'dollyIn') z *= 1 + m.amount * u; else if (m.type === 'dollyOut') z *= 1 + m.amount * (1 - u);
@@ -229,6 +240,23 @@ function camAt(sh: any, f: number): CamState {
   let whipX = 0, smear = 0; const nx = nextShot(sh);
   if (nx?.trans?.kind === 'whip' && f >= sh.end_f - 3) { const k = f - (sh.end_f - 3); whipX = -nx.trans.dir * [40, 130, 260][k]; smear = [20, 60, 110][k]; z *= [1.04, 1.1, 1.2][k]; }
   if (sh.trans?.kind === 'whip' && t < 3) { whipX = sh.trans.dir * [240, 100, 30][t]; smear = [110, 50, 16][t]; z *= [1.18, 1.08, 1.03][t]; }
+  if (sh.bg !== 'poster') {    // make room for a top label: just before it lands the camera tilts up (and, when a prop
+    // must also stay above the caption band, eases out) so no head or hair tip touches the text
+    const yb = sh.props?.length ? Math.max(...sh.props.map((p: any) => p.y + 125 * p.s)) : -1e9;
+    for (const L of LABEL_ROOM_ALL()) {
+      if (f < L.s - 14 || f >= L.e + 8) continue;
+      const w = Math.min(ease((f - (L.s - 14)) / 8), ease((L.e + 8 - f) / 8)), B = L.bottom + 24, Y1 = SAFE_Y1 - 10;
+      let ht = 1e9;   // highest hair tip (world y) of a character under the label
+      for (const c of sh.chars ?? []) {
+        const sz = SIZE[c.size] ?? SIZE.med, top = sz.y - 225 * sz.s, [hx] = toScreen({cx, cy, z}, SLOT[c.slot] ?? 960, top);
+        if (Math.abs(hx - 960) <= L.hw + 150 * sz.s * z) ht = Math.min(ht, top);
+      }
+      if (ht > 1e8 || w <= 0) continue;
+      const zFit = yb > ht ? Math.max(1, (Y1 - B) / (yb - ht)) : z, z2 = Math.min(z, zFit);
+      const cy2 = Math.min(cy, ht - (B - 540) / z2);
+      z = z + (z2 - z) * w; cy = cy + (cy2 - cy) * w;
+    }
+  }
   if (sh.props?.length) {      // after every move: prop bodies (and the text printed on them) stay above the caption band
     const yb = Math.max(...sh.props.map((p: any) => p.y + 125 * p.s));
     cy = Math.max(cy, yb - (SAFE_Y1 - 10 - 540) / z);
@@ -236,7 +264,13 @@ function camAt(sh: any, f: number): CamState {
   cx = Math.min(1920 - 960 / z, Math.max(960 / z, cx)); cy = Math.min(1080 - 540 / z, Math.max(540 / z, cy));
   const kind = sub.frame?.kind ?? 'wide';
   const aperture = kind === 'close' ? 2.4 : kind === 'push' ? 1.8 : kind === 'two' ? 1.2 : 0;
-  return {cam: {cx, cy, z}, whipX, smear, shake, aperture};
+  // foreground planes: the same camera minus 90 % of the framing offset (see ParallaxStage fgCam); when a face sits
+  // near a frame edge in this set-up, the dressing is pushed further out (a wider foreground zoom) so it never covers it
+  let edge = 1e9;
+  for (const c of sh.chars ?? []) { const sz = SIZE[c.size] ?? SIZE.med, hx = 960 + b0.z * ((SLOT[c.slot] ?? 960) - b0.cx), hw = 150 * sz.s * b0.z;
+    edge = Math.min(edge, hx - hw, 1920 - hx - hw); }
+  const boost = edge < 420 ? 1 + 0.45 * Math.min(1, (420 - edge) / 420) : 1;
+  return {cam: {cx, cy, z}, whipX, smear, shake, aperture, fg: {cx: cx - 0.9 * (b0.cx - 960), cy: cy - 0.9 * (b0.cy - 540), z: z * boost}};
 }
 // a point above a character's head, in screen space at frame f (for arrows and bubble tails)
 function headTop(sh: any, f: number, c: any, gap = 28) {
@@ -251,25 +285,31 @@ const storyAge = (f: number) => { const e = PL.elements.find((x: any) => x.type 
 
 const TAGID: Record<string, string[]> = {lucia: ['LUCIA'], luciaKid: ['LUCIA'], jason: ['JASON'], dad: ['DAD'], mom: ['MOM', 'MIA'], cal: ['CAL'], brian: ['BRIAN'], joe: ['JOE'], kat: ['KAT'], mattia: ['MATTIA'], burim: ['BURIM'], mendez: ['MÉNDEZ', 'MENDEZ'], raul: ['RAUL'], abe: ['ABE'], valentina: ['VALENTINA'], andres: ['ANDRÉS', 'ANDRES'], kordell: ['KORDELL'], giorgio: ['GIORGIO'], camila: ['CAMILA'], danica: ['DANICA'], vicki: ['VICKI'], dunk: ['DUNK']};
 const tagMatch = (text: string, id: string) => (TAGID[id] ?? []).some((n) => text.toUpperCase().includes(n)) || (text.includes('TOMÁS') && id.startsWith('lucia'));
+// off-poster list rows sit in the lower band (y 640-880): below the chin line of every framing (faces span ~y 215-565
+// on screen), above the platform caption band
+const LIST_Y0 = 640;
+const stampPos = (e: any): [number, number] => { const sh = findShot(e.start_f), c0 = sh.chars?.[0], side = c0 ? (SLOT[c0.slot] ?? 960) : 960, free = (sh.chars?.length ?? 0) === 1 && side !== 960;
+  return [free ? (side > 960 ? 620 : 1300) : 960, free ? 560 : 740]; };
 const CUTS = new Set<number>([...PL.shots.map((s: any) => s.start_f), ...PL.chapters.map((c: any) => c.start_f), PL.total_frames]);
 const ElementLayer: React.FC<{f: number; only?: number; probeP?: boolean}> = ({f, only, probeP}) => {
   const act = only !== undefined ? [PL.elements[only]] : PL.elements.filter((e: any) => f >= e.start_f && f < e.end_f);
   return (
     <g>{act.map((e: any, i: number) => {
       const t = f - e.start_f, left = CUTS.has(e.end_f) ? 1e6 : e.end_f - f;
-      const sh = findShot(e.start_f); const c0 = sh.chars?.[0]; const side = c0 ? (SLOT[c0.slot] ?? 960) : 960;
+      const sh = findShot(e.start_f); const c0 = sh.chars?.[0];
       const onPoster = sh.bg === 'poster';
       switch (e.type) {
         case 'tag': { const who = sh.chars?.find((c: any) => tagMatch(e.text, c.id)) ?? c0; const sx = who ? (SLOT[who.slot] ?? 960) : 960; const big = who?.size === 'close';
           const tx = big ? (sx >= 960 ? Math.max(420, sx - 560) : Math.min(1500, sx + 560)) : Math.min(1540, Math.max(380, sx + (sx > 960 ? -330 : 330)));
           return <NameTag key={i} t={t} left={left} text={e.text} sub={e.extra} x={tx} y={big ? 300 : 200} />; }
-        case 'label': { const gold = GOLD.test(e.text.toUpperCase()); const cs = findShot(f); const who = cs.chars?.[0];
-          return <Label key={i} t={t} left={left} text={e.text} x={960} y={160} gold={gold} target={who && !onPoster ? headTop(cs, f, who) : null} />; }
-        case 'stamp': { const n = sh.chars?.length ?? 0; const free = n === 1 && side !== 960;
-          return <Stamp key={i} t={t} left={left} text={e.text} x={free ? (side > 960 ? 620 : 1300) : 960} y={free ? 560 : 740} />; }
+        case 'label': { const gold = GOLD.test(e.text.toUpperCase()); const cs = findShot(f);
+          const tops = (cs.chars ?? []).map((c: any) => headTop(cs, f, c)).filter((p: number[]) => p[0] > SAFE.x0 + 40 && p[0] < SAFE.x1 - 40);
+          const tgt = tops.length ? tops.reduce((a: number[], b: number[]) => (Math.abs(b[0] - 960) < Math.abs(a[0] - 960) ? b : a)) : null;
+          return <Label key={i} t={t} left={left} text={e.text} x={960} y={160} gold={gold} target={!onPoster ? tgt : null} />; }
+        case 'stamp': { const [sx, sy] = stampPos(e); return <Stamp key={i} t={t} left={left} text={e.text} x={sx} y={sy} />; }
         case 'bubble': { const cs = findShot(f); const who = cs.chars?.find((c: any) => c.slot === e.extra) ?? cs.chars?.[0];
           const tip = who ? headTop(cs, f, who, 18) : [960, 420]; return <Bubble key={i} t={t} left={left} text={e.text} tip={tip} side={tip[0] < 960 ? 1 : -1} />; }
-        case 'list': { if (!onPoster) return <ListItem key={i} t={t} left={left} text={e.text} icon={e.extra} x={190} y={300 + e.index * 140} />;
+        case 'list': { if (!onPoster) return <ListItem key={i} t={t} left={left} text={e.text} icon={e.extra} x={190} y={LIST_Y0 + e.index * Math.min(110, 240 / Math.max(1, (e.of ?? 3) - 1))} />;
           const step = Math.min(74, 148 / Math.max(1, (e.of ?? 3) - 1));   // rows between WANTED FOR and the REWARD rule
           const st = camAt(findShot(f), f);
           return <g key={i} transform={`translate(${st.whipX + st.shake[0]} ${st.shake[1]}) ${layerTransform(st.cam, 1)}`}><g transform={POSTER_PAPER_T}>{probeP && <rect x={674} y={96} width={579} height={876} fill="#000" />}<g transform="translate(962 0) scale(0.8) translate(-962 0)"><ListItem t={t} left={left} text={e.text} icon={e.extra} x={720 / 0.8 - 120} y={(712 + e.index * step) / 0.8} onPaper /></g></g></g>; }
@@ -297,10 +337,17 @@ const Dust: React.FC<{f: number}> = ({f}) => (
 
 const rewardMarksAt = (f: number) => 1 + PL.elements.filter((e: any) => e.type === 'list' && findShot(e.start_f).bg === 'poster' && f >= e.start_f && f < e.end_f && f - e.start_f >= 6).length;
 // the scene: depth planes + props and characters on the subject plane, under the plan's camera
+const MODALS: any[] = PL.elements.filter((e: any) => e.type === 'cta' && e.extra === 'comment');
+const modalAt = (f: number) => { const e = MODALS.find((x) => f >= x.start_f - 2 && f < x.end_f + 6); if (!e) return 0;
+  return Math.min(1, (f - e.start_f + 3) / 9, (e.end_f + 6 - f) / 8); };
 const Stage: React.FC<{sh: any; f: number}> = ({sh, f}) => {
-  const st = camAt(sh, f), parts = sh.bg.split(':');
+  const st = camAt(sh, f), parts = sh.bg.split(':'), md = modalAt(f);
   const planes: Layer[] = (sh.bg === 'poster' ? POSTER_SCENES.poster({parts, f, marks: rewardMarksAt(f)}) : sceneLayers(sh.bg, f)) ?? [{d: 1, name: 'bg', node: <Background bg={sh.bg} f={f} />}];
-  const layers: Layer[] = [...planes, {d: 1, name: 'cast', node: <g>{sh.props.map((p: any, i: number) => <Prop key={i} p={p} f={f} />)}<Chars sh={sh} f={f} /></g>}];
+  const shadows = sh.bg === 'poster' || sh.bg === 'black' ? null : sh.chars.map((c: any, i: number) => { const sz = SIZE[c.size] ?? SIZE.med;
+    return <ContactShadow key={i} x={SLOT[c.slot] ?? 960} y={1010} w={460 * sz.s} bg={sh.bg} opacity={0.75} />; });
+  const layers: Layer[] = [...planes, {d: 1, name: 'cast', node: <g>{rimFilterDefs(sh.bg)}{shadows}{sh.props.map((p: any, i: number) => <Prop key={i} p={p} f={f} />)}<Chars sh={sh} f={f} /></g>}];
+  // the visiting-room partition stands in the set between the two seats (world space), so close-ups never cut a face
+  if (sh.fx.includes('glass')) layers.push({d: 1, name: 'glass', node: <g><rect x={900} y={-40} width={120} height={1160} fill="#bfe0f0" opacity={0.28} stroke="#130b01" strokeWidth={6} /><path d="M 920,80 L 990,10 M 930,240 L 1010,160" stroke="#ffffff" strokeWidth={10} opacity={0.4} /></g>});
   const base = `translate(${(st.whipX + st.shake[0]).toFixed(2)} ${st.shake[1].toFixed(2)})`;
   return (
     <g>
@@ -308,10 +355,42 @@ const Stage: React.FC<{sh: any; f: number}> = ({sh, f}) => {
       <g display="none"><image href={IMAGES[0]} width={10} height={10} /><image href={IMAGES[1]} width={10} height={10} /></g>
       {/* whip pans: horizontal-only motion blur (feGaussianBlur with an x radius and no y radius) */}
       {st.smear > 1 && <defs><filter id={`whip${f}`} x="-15%" y="0%" width="130%" height="100%" colorInterpolationFilters="sRGB"><feGaussianBlur stdDeviation={`${(st.smear * 0.42).toFixed(1)} 0`} edgeMode="duplicate" /></filter></defs>}
-      <g transform={base} filter={st.smear > 1 ? `url(#whip${f})` : undefined}><ParallaxStage cam={st.cam} layers={layers} aperture={st.smear > 1 ? 0 : st.aperture} /></g>
+      <g transform={base} filter={st.smear > 1 ? `url(#whip${f})` : undefined} style={md > 0.02 ? {filter: `blur(${(7 * md).toFixed(2)}px)`} : undefined}><ParallaxStage cam={st.cam} fgCam={st.fg} layers={layers} aperture={st.smear > 1 ? 0 : st.aperture} /></g>
     </g>
   );
 };
+
+// ---------------- retention pattern interrupts, all derived from the plan ----------------
+// punch-in speed lines on every stamp slam; a hit flash on the punchline stamps that follow a music dip; a light sweep
+// through every whip pan; a burst behind gold time-jump labels; chapter-progress pips for 2 s after each numbered card
+const STAMPS: any[] = PL.elements.filter((e: any) => e.type === 'stamp');
+const DIP_F = new Set<number>((PL.music_dips ?? []).map((d: any) => d.f + 14));
+const IMPACTS = STAMPS.filter((e) => DIP_F.has(e.start_f)).map((e) => ({f: e.start_f + 2, pos: stampPos(e)}));
+const SPEED: {f: number; pos: number[]}[] = (PL.punches ?? []).map((p: any) => { const e = STAMPS.find((x) => x.start_f + 2 === p.f); return {f: p.f as number, pos: e ? stampPos(e) : [960, 540]}; });
+const SWEEPS = SHOTS.filter((s) => s.trans?.kind === 'whip').map((s) => ({f: s.start_f - 7, dir: s.trans.dir as number}));
+const PIP_GAP = 26, NUMBERED: any[] = PL.chapters.filter((c: any) => c.numeral);
+const pipPos = (f0: number): [number, number] | null => {        // top-left unless a top element shows then; else bottom centre
+  const act = PL.elements.filter((e: any) => e.start_f < f0 + 60 && e.end_f > f0);
+  if (!act.some((e: any) => ['label', 'tag', 'title', 'banner', 'stars', 'counter'].includes(e.type))) return [SAFE.x0 + 40, SAFE.y0 + 44];
+  if (!act.some((e: any) => ['list', 'stamp', 'note', 'cta', 'choice', 'end', 'bubble'].includes(e.type))) return [960 - (NUMBERED.length - 1) * PIP_GAP / 2, SAFE.y1 - 46];
+  return null;
+};
+const PIPS = NUMBERED.map((c: any, k: number) => ({f: c.end_f as number, index: k, pos: pipPos(c.end_f)})).filter((p) => p.pos);
+const POPS = lazyFonts(() => PL.elements.filter((e: any) => e.type === 'label' && GOLD.test(e.text.toUpperCase())).map((e: any) => {
+  const size = fitSize(e.text, 'Alegreya Sans', 800, 64, 1400, 0.03), w = textW(e.text, 'Alegreya Sans', 800, size, 0.03);
+  const y = Math.max(160, SAFE.y0 + 8 + 0.76 * size + 0.15 * w / 2);
+  return {f: e.start_f as number, text: e.text as string, size, y: y - 0.35 * size};
+}) as {f: number; text: string; size: number; y: number}[]);
+const near = <T extends {f: number}>(list: T[], f: number, before: number, after: number) => list.filter((p) => f >= p.f - before && f < p.f + after);
+const RetentionFX: React.FC<{f: number}> = ({f}) => (
+  <g>
+    {near(SWEEPS, f, 0, 14).map((s, i) => <LightSweep key={`w${i}`} t={f - s.f} dir={s.dir} strength={0.55} />)}
+    {near(SPEED, f, 0, 5).map((s, i) => <SpeedLines key={`s${i}`} t={f - s.f} cx={s.pos[0]} cy={s.pos[1]} seed={s.f} />)}
+    {near(POPS(), f, 0, 16).map((p, i) => <KeywordPop key={`p${i}`} t={f - p.f} x={960} y={p.y} text={p.text} size={p.size} />)}
+    {near(PIPS, f, 0, 60).map((p, i) => <ProgressPips key={`c${i}`} t={f - p.f} index={p.index} total={NUMBERED.length} x={p.pos![0]} y={p.pos![1]} />)}
+    {near(IMPACTS, f, 0, 2).map((s, i) => <ImpactFrame key={`i${i}`} t={f - s.f} cx={s.pos[0]} cy={s.pos[1]} mode="flash" strength={0.6} />)}
+  </g>
+);
 
 // One frame of the film. `probe` (checks only) renders a single element, the scene's own text, or a chapter card on
 // magenta, in text-only (T) or no-text (P) mode, so p05_check.py can measure safe areas and overflow in pixels.
@@ -333,7 +412,9 @@ const Frame: React.FC<{f: number; probe?: Probe}> = ({f, probe}) => {
         {scene && <Stage sh={sh} f={f} />}
         {!P && <FX fx={sh.fx} t={t} f={f} />}
         {!P && <Dust f={f} />}
-        {!P && <rect x={0} y={0} width={1920} height={1080} fill="url(#vig)" />}
+        {!P && <GradeOverlay bg={sh.bg} f={f} cam={camAt(sh, f).cam} />}
+        {!P && <RetentionFX f={f} />}
+        {!P && modalAt(f) > 0.02 && <rect x={0} y={0} width={1920} height={1080} fill="#08060e" opacity={0.38 * modalAt(f)} />}
         {els && <ElementLayer f={f} only={P ? P.i : undefined} probeP={P?.m === 'P'} />}
         {chapOn && chap && (chap.storybook ? <Storybook t={f - chap.start_f} dur={chap.end_f - chap.start_f} title={chap.title} name={firstTitle} kid={findShot(chap.end_f).chars?.[0]?.id} age={storyAge(chap.end_f)} /> : <ChapterCard t={f - chap.start_f} dur={chap.end_f - chap.start_f} numeral={chap.numeral} title={chap.title} />)}
         {!P && <defs><pattern id="ditherP" patternUnits="userSpaceOnUse" width={1024 / 2} height={1024 / 2}><image href={IMAGES[2]} width={1024 / 2} height={1024 / 2} /></pattern></defs>}

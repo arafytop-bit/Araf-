@@ -6,18 +6,34 @@ on-screen element, SFX and music change is computed from the word alignment. No 
 hand-typed timestamp.
 
 ```bash
-bash template/run.sh template/input/project.json template/input/beats.py
-# -> work/p2/final.mp4 (H.264 yuv420p 1920x1080 30 fps, AAC 48 kHz) and work/p2/checks/report.md
+SFX_DIR=/path/to/your/sfx bash template/run.sh template/input/project.json template/input/beats.py
+# -> work/p2/final.mp4 (H.264 yuv420p BT.709 2560x1440 30 fps, AAC 48 kHz), work/p2/captions.srt,
+#    work/p2/checks/report.md and work/p2/REPORT.md
 ```
 
-On a 4-core machine with no GPU a 12-minute video takes about 1 h 15 min. Alignment and the mix take about
-10 min, and the render (4 chunks) about 50 min.
+`SFX_DIR` is optional: without it the mix uses built-in synthesized effects. Alignment, the SFX audition and the
+mix take about 15 min on a 4-core machine with no GPU; the 1440p render is the long part (see `REPORT.md` for
+the measured speed of the last run).
+
+The renderer (`render/src/LifeStory.tsx`) draws everything in code from the plan:
+- **2.5D**: every scene is a stack of depth planes (sky, skyline, room, subject, air, foreground dressing) under
+  one camera, so every move shows parallax; depth of field on close-ups; foreground dressing re-placed per set-up
+  so it frames the shot and never covers a face.
+- **Camera**: a planned framing per segment (wide, close-up, two-shot, tight), a move in each (truck, dolly,
+  crane), cut-in settles, whip pans with motion blur, punch-ins with shake on stamp slams, and a tilt/zoom that
+  makes room just before each top label lands.
+- **Characters**: breathing, blinks, eye darts, head tilts and nods on stressed words, talking mouths on their
+  speech bubbles, pose-specific arm gestures, rim light from the scene's key light.
+- **Grade**: a per-scene look (tone split, black and white points, light blooms, drifting light leaks, vignette).
+- **Retention beats**: speed lines on every punch-in, a hit flash on punchline stamps, a light sweep through each
+  whip pan, a burst behind time-jump labels, chapter-progress pips, and a blurred, dimmed scene under the comment
+  card.
 
 ## Inputs (`template/input/`)
 
 | File | What it holds |
 |---|---|
-| `project.json` | `takes`: your voice files, in script order. `transcript`: path to the exact script. `cold_open_last_sentence`: index of the last hook sentence (a short title beat follows it). `pause_trimming`: `false` keeps every pause you recorded. |
+| `project.json` | `takes`: your voice files, in script order. `transcript`: path to the exact script. `cold_open_last_sentence`: index of the last hook sentence (a short title beat follows it). `pause_trimming`: `false` keeps every pause you recorded; `true` shortens pauses between sentences to `pause_gap_s` (default 0.25 s; `title_gap_s` after the cold open). `music` (optional): your licensed tracks, `[{"path": ..., "from_s": 0}]`, used in order as the bed instead of the built-in score. |
 | `transcript.txt` | The words exactly as spoken. Lines like `[Mid-roll ask]` and `[Back to the story]` are section markers and are not read. |
 | `beats.py` | Creative direction only: which scene, characters, props and on-screen elements each run of sentences gets. A beat starts at the sentence whose opening words are given in `at`. Elements name their keyword, never a time. |
 
@@ -50,7 +66,11 @@ Each beat is one call: `B(at, bg, chars, props, el, fx, ch, mood)`.
 |---|---|---|
 | 1. Assemble and process the voice | `p01_assemble_audio.py` | `work/p2/vo/narration.wav`. Everything applied is logged in `work/p2/vo/processing.json`. |
 | 2. Align (two methods + tie-break) | `p02_align.py`, `p02b_tiebreak.py` | `work/p2/words.json`. The decisions are in `align_report.json` and `align_tiebreak.json`. |
+| 1b. Tighten pauses (if allowed) | `p01b_tighten.py --in-place` | Pauses between sentences cut inside real silence only (10 ms frames under −55 dBFS, 30 ms margins, 8 ms crossfades); word times shifted by exactly the audio removed; every decision in `work/p2/vo/tighten.json`. |
 | 3–4. Structure map + edit plan | `p03_plan.py` | `work/p2/edit_plan.json`, `work/p2/structure_map.md` and the probe list |
+| 4b. Pacing + camera | `p03b_camera.py` | Reframes inside long shots on word onsets (a new picture every ~1.5–2 s), whip pans at beat changes, punch-ins on stamp slams |
+| 4c. Sound design from your library | `p04a_sfx_catalog.py` (once), `p03c_sfx.py` | `work/sfx_lib/catalog.json` (every file auditioned with CLAP plus measurements) and the plan's `sfx_rich` cues, each with its attack peak on its frame |
+| 4d. Captions | `p03d_srt.py` | `work/p2/captions.srt` (frame-accurate, from the final word timing) |
 | 6. Music bed, SFX, mix, master | `p04_audio.py` (with `master.py`) | `work/p2/audio/mix.wav` and `mix_report.json` |
 | 7. Render + mux | `render_full.sh` (Remotion composition `LifeStory`, then `p04b_mux.py`) | `work/p2/final.mp4` |
 | 8. Checks | `p05_check.py plan\|probe\|video\|audio`, `p06_contact.py <reference.mp4>` | `work/p2/checks/report.md` and the contact sheet |
@@ -101,17 +121,22 @@ Each beat is one call: `B(at, bg, chars, props, el, fx, ch, mood)`.
   - No text spilling out of its panel.
 - **video**:
   - Codec, pixel format, size, fps and frame count.
-  - Every planned cut shows on its frame (±1).
+  - Every planned cut shows on its frame (±1), except cuts made under the full-frame end page.
   - No unplanned jumps.
-  - No black frames outside chapter cards.
-  - No one-frame flashes or glitches (a frame unlike both its neighbours).
-  - Every element is absent the frame before its planned frame and present on it.
+  - No black frames outside chapter cards and the final fade.
+  - No one-frame flashes or glitches (a frame unlike both its neighbours). The designed retention beats (speed
+    lines, hit flashes, whip pans, keyword bursts, the comment card's blur) are derived from the plan and excluded.
+  - Every element is absent the frame before its planned frame and present on it (a bubble, which grows from its
+    tail, within one frame).
 - **audio**:
   - Integrated loudness within ±1 LU of the reference (−14.08 LUFS).
   - True peak ≤ −1 dBTP.
   - Stereo image against the reference.
   - The AAC track lines up with the master mix (A/V sync).
   - Every SFX placed on its exact sample and audible from its frame. Risers and swells must peak on their frame.
+  - Library cues: each is logged on its frame's sample; in each cue's slice of its file (as heard after panning)
+    the attack peak is within ±1 frame of the sync point; and in the library stem, every cue that can be told
+    apart (nothing else sounding within ±0.5 s, one clear attack peak) peaks within ±1 frame of its frame.
 - `p06_contact.py <reference.mp4>` puts the output next to the reference at matching moments (same element
   type, both settled).
 

@@ -4,8 +4,14 @@
 #
 #   bash template/run.sh [template/input/project.json] [template/input/beats.py]
 #
-# Steps: 1 assemble + process the voice -> 2 align words (two methods) -> 3/4 structure map + edit plan ->
-#        6 music bed, SFX, mix, master -> probe render + layout checks -> 7 full render + mux -> 8 checks on the MP4
+# Steps: 1 assemble + process the voice -> 2 align words (two methods + tie-break) -> 1b tighten pauses (only when
+#        project.json allows it) -> 3/4 structure map + edit plan -> 4b pacing + camera -> 4c sound design from your
+#        SFX library (when one is given) -> 4d captions .srt -> 6 music bed, SFX, mix, master -> probe render +
+#        layout checks -> 7 full render + mux -> 8 checks on the MP4 -> contact sheet + report
+#
+#   SFX_DIR=<folder of sound effects>   catalogue that library once (CLAP audition) and design the SFX from it;
+#                                        without it (and without an existing work/sfx_lib/catalog.json) the mix
+#                                        uses the built-in synthesized effects
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PROJ=${1:-template/input/project.json}
@@ -15,8 +21,18 @@ export CHROME=${CHROME:-/opt/pw-browsers/chromium_headless_shell-1243/chrome-hea
 python3 template/scripts/p01_assemble_audio.py "$PROJ"
 python3 template/scripts/p02_align.py
 python3 template/scripts/p02b_tiebreak.py
+# pauses: shortened inside real silence only, and only when the project says so (words are never touched)
+if python3 -c "import json,sys; sys.exit(0 if json.load(open('$PROJ')).get('pause_trimming') else 1)"; then
+  GAP=$(python3 -c "import json; print(json.load(open('$PROJ')).get('pause_gap_s', 0.25))")
+  TGAP=$(python3 -c "import json; print(json.load(open('$PROJ')).get('title_gap_s', 1.0))")
+  python3 template/scripts/p01b_tighten.py --gap "$GAP" --title-gap "$TGAP" --project "$PROJ" --in-place
+fi
 python3 template/scripts/p03_plan.py "$BEATS"
-python3 template/scripts/p04_audio.py
+python3 template/scripts/p03b_camera.py
+if [ -n "${SFX_DIR:-}" ] && [ ! -f work/sfx_lib/catalog.json ]; then python3 -I template/scripts/p04a_sfx_catalog.py "$SFX_DIR" work/sfx_lib; fi
+if [ -f work/sfx_lib/catalog.json ]; then python3 template/scripts/p03c_sfx.py; fi
+python3 template/scripts/p03d_srt.py
+PROJECT="$PROJ" python3 template/scripts/p04_audio.py
 rm -f work/p2/checks/report.json
 (cd render && rm -rf ../work/p2/probe && npx remotion render src/index.ts LifeStoryProbe ../work/p2/probe \
    --sequence --image-format=png --concurrency=4 --browser-executable="$CHROME" --log=error)
