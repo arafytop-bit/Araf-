@@ -8,7 +8,7 @@ Reference targets (analysis/blueprint.json mix): voice ~ -14 LUFS, bed ~14.6 LU 
 """
 import sys, json, os, subprocess, numpy as np, soundfile as sf
 SR = 48000; FPS = 30
-P = json.load(open('work/p2/edit_plan.json')); OUT = 'work/p2/audio'; os.makedirs(OUT, exist_ok=True)
+P = json.load(open('work/p2/edit_plan.json')); OUT = os.environ.get('P04_OUT', 'work/p2/audio'); os.makedirs(OUT, exist_ok=True)
 N = int(P['total_frames'] / FPS * SR)
 f2s = lambda f: int(round(f / FPS * SR))
 rng = np.random.default_rng(5)
@@ -131,8 +131,40 @@ def cue(mood, n):
                 L[p0:p0+sl] += x*0.06; Rr[p0:p0+sl] += x*0.06
     return np.stack([L, Rr], 1)
 
-music = np.zeros((N, 2), np.float32)
-for c in P['music']:
+# ---------------- music: the user's licensed tracks when project.json lists them, else the synthesized cues ----------
+PROJ = json.load(open(os.environ.get('PROJECT', 'template/input/project.json'))) if os.path.exists(os.environ.get('PROJECT', 'template/input/project.json')) else {}
+TRACKS = PROJ.get('music') or []
+def load_track(path):
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-ac', '2', '-ar', str(SR), '-f', 'f32le', '-'], capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.float32).reshape(-1, 2).copy()
+def licensed_bed():
+    # sections switch at the chapter cards (the narration-free seams), plus the start and the mid-roll ask
+    bounds = sorted({0, *[c['start_f'] for c in P['chapters']], *[e['start_f'] for e in P['elements'] if e['type'] == 'cta'][:1], P['total_frames']})
+    tr = [t if isinstance(t, dict) else {'file': t} for t in TRACKS]
+    cache = {}; bed = np.zeros((N, 2), np.float32); used = []
+    import pyloudnorm as _pl
+    _m = _pl.Meter(SR)
+    for k, (a, b) in enumerate(zip(bounds, bounds[1:])):
+        sec_moods = [c['mood'] for c in P['music'] if a <= c['start_f'] < b]
+        cand = [t for t in tr if set(t.get('moods', [])) & set(sec_moods)] or tr
+        t = cand[k % len(cand)]
+        if t['file'] not in cache:
+            y = load_track(t['file']); y = y * 10 ** ((-20.0 - _m.integrated_loudness(y)) / 20); cache[t['file']] = y
+        y = cache[t['file']]; s0, s1 = f2s(a), min(N, f2s(b) + int(0.6 * SR)); need = s1 - s0
+        off = int(t.get('start_s', 0) * SR); x = y[off:]
+        while len(x) < need:                                          # loop with a 1.5 s crossfade
+            xf = int(1.5 * SR); r = np.linspace(0, 1, xf)[:, None]
+            x = np.concatenate([x[:-xf], x[-xf:] * (1 - r) + y[:xf] * r, y[xf:]])
+        x = x[:need].copy(); fi, fo = (1 if k == 0 else int(0.4 * SR)), int(1.0 * SR)
+        x[:fi] *= np.linspace(0, 1, fi)[:, None]; x[-fo:] *= np.linspace(1, 0, fo)[:, None]
+        bed[s0:s1] += x; used.append(dict(section=k, from_f=a, to_f=b, file=os.path.basename(t['file']), moods=sec_moods[:3]))
+    return bed, used
+music_used = None
+if TRACKS:
+    music, music_used = licensed_bed()
+else:
+  music = np.zeros((N, 2), np.float32)
+  for c in P['music']:
     s0, s1 = f2s(c['start_f']), min(N, f2s(c['end_f']) + int(0.8*SR))
     x = cue(c['mood'], s1 - s0)
     fi, fo = int(0.5*SR), int(0.8*SR); x[:fi] *= np.linspace(0, 1, fi)[:, None]; x[-fo:] *= np.linspace(1, 0, fo)[:, None]
@@ -190,7 +222,7 @@ for w in P['words']:
 duck = 1 - (1 - 10**(-3/20)) * uniform_filter1d(speech, int(0.15*SR))      # 3 dB, ~60/150 ms smoothing
 REF_MIX = json.load(open('analysis/data/audio_summary.json'))['stems']['mix']
 def side_mid(x): return float(np.sqrt(((x[:, 0] - x[:, 1])**2).mean()) / max(1e-9, np.sqrt(((x[:, 0] + x[:, 1])**2).mean())))
-WIDTH = float(os.environ.get('BED_WIDTH', '1.7'))      # side gain on the bed; tuned so the master's side/mid lands on the reference's
+WIDTH = float(os.environ.get('BED_WIDTH', '1.0' if TRACKS else '1.7'))   # side gain on the synthesized bed (tuned to the reference's side/mid); licensed mixes are left as mixed
 mid_, side_ = (music[:, 0] + music[:, 1]) / 2, (music[:, 0] - music[:, 1]) / 2 * WIDTH
 music = np.stack([mid_ + side_, mid_ - side_], 1).astype(np.float32)
 v_l = lufs(voice); m_l = lufs(music + 1e-9)
@@ -211,5 +243,5 @@ m, _ = sf.read(f'{OUT}/mix.wav', dtype='float32')
 rep = dict(voice_lufs_before=round(v_l, 2), music_bed_lufs=round(lufs(music_s + 1e-9), 2), voice_to_bed_lu=round(-14.0 - lufs(music_s + 1e-9), 2),
            master_lufs=round(lufs(m), 2), master_peak_dbfs=round(float(20*np.log10(np.abs(m).max() + 1e-9)), 2), master_ceiling_dbtp=CEIL,
            bed_width=WIDTH, master_side_mid=round(side_mid(m), 4), ref_side_mid=REF_MIX['side_to_mid_rms_ratio'], sfx_placed=len(placed), duration_s=round(N/SR, 2))
-json.dump(dict(report=rep, sfx=placed), open(f'{OUT}/mix_report.json', 'w'), indent=1)
+json.dump(dict(report=rep, sfx=placed, music_sections=music_used), open(f'{OUT}/mix_report.json', 'w'), indent=1)
 print(json.dumps(rep))
