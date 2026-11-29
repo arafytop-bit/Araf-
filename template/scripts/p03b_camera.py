@@ -11,7 +11,7 @@ Per shot:
 - `trans`: how the shot is entered: 'cut', or 'whip' (dir +1/-1) at beat boundaries inside a chapter, every 3rd beat.
 Plan level: `punches` = camera punch-in + shake on every stamp slam (element start + 2).
 """
-import sys, json, random
+import sys, json, random, re, unicodedata
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else 'work/p2/edit_plan.json'
 DST = sys.argv[2] if len(sys.argv) > 2 else SRC
@@ -30,6 +30,21 @@ def framings(sh):
     if len(ch) == 1: return [{'kind': 'wide', 'focus': None}, {'kind': 'close', 'focus': ch[0]['slot']}, {'kind': 'push', 'focus': ch[0]['slot']}]
     out = [{'kind': 'close', 'focus': c['slot']} for c in ch] + [{'kind': 'two', 'focus': None}, {'kind': 'wide', 'focus': None}]
     return out
+
+# name tags: which character each one names (cast id or alias in the tag text; a tag naming nobody on screen goes to
+# the character holding a baby, else the first). Stored as e['who'] (a slot) for the renderer and used for framing.
+ALIAS = {'mom': ['MOM', 'MIA'], 'dad': ['DAD']}
+def _n(s): return ''.join(c for c in unicodedata.normalize('NFD', s.upper()) if unicodedata.category(c) != 'Mn')
+def shot_at(f): return next((x for x in P['shots'] if x['start_f'] <= f < x['end_f']), P['shots'][-1])
+for e in P['elements']:
+    if e['type'] != 'tag': continue
+    sh_ = shot_at(e['start_f']); txt = _n(e['text']); who = None
+    for c in sh_['chars']:
+        base = re.sub(r'(Kid|Teen|Prison)$', '', c['id'])
+        if any(re.search(r'\b' + re.escape(_n(nm)) + r'\b', txt) for nm in ALIAS.get(base, [base])): who = c['slot']; break
+    if who is None:
+        who = next((c['slot'] for c in sh_['chars'] if c['pose'] == 'baby'), sh_['chars'][0]['slot'] if sh_['chars'] else None)
+    e['who'] = who
 
 stats = dict(subs=0, whips=0)
 prev_beat = None; beats_seen = 0
@@ -56,6 +71,15 @@ for i, sh in enumerate(P['shots']):
         else:
             choices = [o for o in opts if o != subs[-1]['frame']] or opts
             fr = choices[(sh['id'] + k) % len(choices)]
+        # a name tag that appears in this segment keeps its character in frame: a close-up on someone else becomes a
+        # close-up on the named character (a wide or two-shot already shows everyone)
+        named = sorted({e['who'] for e in P['elements'] if e['type'] == 'tag' and f <= e['start_f'] < seg_end and e.get('who')
+                        and any(c['slot'] == e['who'] for c in sh['chars'])})
+        if len(named) > 1:                       # several people named in one segment: a wide shot holds them all
+            fr = {'kind': 'wide', 'focus': None}
+        elif named and fr['kind'] in ('close', 'push') and fr.get('focus') != named[0]:
+            want = {'kind': 'close', 'focus': named[0]}
+            fr = want if (not subs or subs[-1]['frame'] != want) else {'kind': 'wide', 'focus': None}
         # a speech bubble that appears in this segment frames its speaker
         for e in P['elements']:
             if e['type'] == 'bubble' and f <= e['start_f'] < seg_end and sh['chars']:

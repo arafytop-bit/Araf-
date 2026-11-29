@@ -229,15 +229,16 @@ def check_video():
     for idx, it in enumerate(items):
         if it['k'] == 'el' and it['m'] == 'T':
             bbox[it['i']] = idx
-    cap = cv2.VideoCapture(FINAL); vw = int(v['width'])
-    def frame_at(f):
-        cap.set(cv2.CAP_PROP_POS_FRAMES, f); ok, im = cap.read(); return im if ok else None
-    off = []; checked = 0
+    vw = int(v['width'])
     near_cut = set()
     for f in CUT_STARTS: near_cut.update(range(f, f + 1))
     for s_ in P['shots']:
         if s_.get('cut_in'): near_cut.update(range(s_['start_f'], s_['start_f'] + 6))
     for a_, b_ in CHAP: near_cut.update(range(a_, b_ + 12))
+    # each element's settled bbox (from its text-only probe frame, scaled to the film's size), then ONE sequential
+    # decode of the film keeping only those crops (random seeks in a long H.264 decode from the last keyframe each time)
+    want = {}   # frame -> [(element index, bbox)]
+    boxes = {}
     for i, e in enumerate(P['elements']):
         idx = bbox.get(i)
         if idx is None or e['start_f'] + 2 >= n or e['start_f'] < 2: continue
@@ -245,11 +246,24 @@ def check_video():
         m = np.abs(im.astype(np.int16) - np.array([255, 0, 255], np.int16)).max(2) > 48
         if not m.any(): continue
         ys, xs = np.nonzero(m); sc = vw / m.shape[1]
-        x0, x1, y0, y1 = int(xs.min() * sc), int((xs.max() + 1) * sc), int(ys.min() * sc), int((ys.max() + 1) * sc)
+        bb = (int(xs.min() * sc), int((xs.max() + 1) * sc), int(ys.min() * sc), int((ys.max() + 1) * sc)); boxes[i] = bb
         f0 = e['start_f']; f_on = f0 + 1 if e['type'] == 'bubble' else f0
-        F = {f: frame_at(f) for f in (f0 - 2, f0 - 1, f0, f_on)}
-        c_on = float(np.abs(F[f_on][y0:y1, x0:x1].astype(np.int16) - F[f0 - 1][y0:y1, x0:x1].astype(np.int16)).mean())
-        c_pre = float(np.abs(F[f0 - 1][y0:y1, x0:x1].astype(np.int16) - F[f0 - 2][y0:y1, x0:x1].astype(np.int16)).mean())
+        for fr_ in {f0 - 2, f0 - 1, f0, f_on}: want.setdefault(fr_, []).append((i, bb))
+    crops = {}
+    cap = cv2.VideoCapture(FINAL); k = 0; last = max(want) if want else -1
+    while k <= last:
+        ok, im = cap.read()
+        if not ok: break
+        for i, (x0, x1, y0, y1) in want.get(k, []): crops[(i, k)] = im[y0:y1, x0:x1].astype(np.int16)
+        k += 1
+    cap.release()
+    off = []; checked = 0
+    for i, e in enumerate(P['elements']):
+        if i not in boxes: continue
+        f0 = e['start_f']; f_on = f0 + 1 if e['type'] == 'bubble' else f0
+        if any((i, fr_) not in crops for fr_ in (f0 - 2, f0 - 1, f_on)): continue
+        c_on = float(np.abs(crops[(i, f_on)] - crops[(i, f0 - 1)]).mean())
+        c_pre = float(np.abs(crops[(i, f0 - 1)] - crops[(i, f0 - 2)]).mean())
         checked += 1
         busy_before = (f0 - 1) in near_cut                      # a cut/settle the frame before: only require a change at f0
         if c_on < 0.6 or (not busy_before and c_on < 2 * c_pre):

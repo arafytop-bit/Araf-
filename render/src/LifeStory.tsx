@@ -299,9 +299,19 @@ const ElementLayer: React.FC<{f: number; only?: number; probeP?: boolean}> = ({f
       const sh = findShot(e.start_f); const c0 = sh.chars?.[0];
       const onPoster = sh.bg === 'poster';
       switch (e.type) {
-        case 'tag': { const who = sh.chars?.find((c: any) => tagMatch(e.text, c.id)) ?? c0; const sx = who ? (SLOT[who.slot] ?? 960) : 960; const big = who?.size === 'close';
-          const tx = big ? (sx >= 960 ? Math.max(420, sx - 560) : Math.min(1500, sx + 560)) : Math.min(1540, Math.max(380, sx + (sx > 960 ? -330 : 330)));
-          return <NameTag key={i} t={t} left={left} text={e.text} sub={e.extra} x={tx} y={big ? 300 : 200} />; }
+        case 'tag': {   // beside its character's head in the set, tracked through the camera (screen point every frame)
+          const cs = findShot(f), who = (e.who && cs.chars?.find((c: any) => c.slot === e.who)) || cs.chars?.find((c: any) => tagMatch(e.text, c.id)) || cs.chars?.[0];
+          const sx = who ? (SLOT[who.slot] ?? 960) : 960, big = who?.size === 'close', wsz = SIZE[who?.size] ?? SIZE.med;
+          let wx = big ? (sx >= 960 ? Math.max(420, sx - 560) : Math.min(1500, sx + 560)) : Math.min(1540, Math.max(380, sx + (sx > 960 ? -330 : 330)));
+          let wy = big ? 300 : 200;
+          // beside the head on the frame's inner side, unless another character stands there: then right above the head
+          const crowded = (cs.chars ?? []).some((c: any) => c !== who && Math.abs((SLOT[c.slot] ?? 960) - wx) < 260);
+          if (crowded) { wx = sx; wy = wsz.y - 175 * wsz.s - 70; }
+          const st = camAt(cs, f); let [tx, ty] = toScreen(st.cam, wx, wy);
+          // keep a side tag clear of its character's head, and every tag inside the title-safe box (rotation included)
+          const [hx] = toScreen(st.cam, sx, 0); if (!crowded && Math.abs(tx - hx) < 300) tx = hx + (hx > 960 ? -1 : 1) * 300;
+          ty = Math.min(SAFE.y1 - 70, Math.max(SAFE.y0 + 62, ty + st.shake[1]));
+          return <NameTag key={i} t={t} left={left} text={e.text} sub={e.extra} x={tx + st.whipX + st.shake[0]} y={ty} />; }
         case 'label': { const gold = GOLD.test(e.text.toUpperCase()); const cs = findShot(f);
           const tops = (cs.chars ?? []).map((c: any) => headTop(cs, f, c)).filter((p: number[]) => p[0] > SAFE.x0 + 40 && p[0] < SAFE.x1 - 40);
           const tgt = tops.length ? tops.reduce((a: number[], b: number[]) => (Math.abs(b[0] - 960) < Math.abs(a[0] - 960) ? b : a)) : null;
