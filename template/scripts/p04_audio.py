@@ -207,10 +207,45 @@ def _sfx_sound(kind, dur_f=None):
     if kind == 'cash': tt = np.arange(int(0.7*SR))/SR; return (np.sin(2*np.pi*2600*tt) + 0.5*np.sin(2*np.pi*3900*tt))*np.exp(-tt*6)*0.4 + np.r_[bp_fast(rng.standard_normal(int(0.03*SR)).astype(np.float32), 3000, 9000), np.zeros(len(tt) - int(0.03*SR), np.float32)]*0.6
     return np.zeros(int(0.1*SR), np.float32)
 sfx = np.zeros(N, np.float32); placed = []
+RICH = P.get('sfx_rich') or []
+# with the user's library cues, synthesized sounds remain only where the library has nothing better (sirens) or as a
+# low layer under its hits (stamp thump, chapter-card boom)
+SYNTH_KEEP = {'siren': 0.0, 'stamp': -4.0, 'boom': -3.0} if RICH else None
 for c in P['sfx']:
+    if SYNTH_KEEP is not None and c['kind'] not in SYNTH_KEEP: continue
     x = sfx_sound(c['kind'], c.get('dur_f')).astype(np.float32); p0 = f2s(c['f'])
     if p0 < 0 or p0 >= N: continue
-    k = min(len(x), N - p0); sfx[p0:p0+k] += x[:k] * 10**(c.get('gain_db', -10)/20); placed.append(dict(kind=c['kind'], f=c['f'], sample=p0))
+    g = c.get('gain_db', -10) + (SYNTH_KEEP or {}).get(c['kind'], 0.0)
+    k = min(len(x), N - p0); sfx[p0:p0+k] += x[:k] * 10**(g/20); placed.append(dict(kind=c['kind'], f=c['f'], sample=p0, len_samples=len(x)))
+
+# ---------------- the user's SFX library: each cue's attack peak lands on its frame (catalog onset_ms) -------------
+rich = np.zeros((N, 2), np.float32); rich_log = []
+if RICH:
+    CAT = {r['path']: r for r in json.load(open(os.environ.get('SFX_CATALOG', 'work/sfx_lib/catalog.json')))['files']}
+    _cache = {}
+    def lib(path):
+        if path not in _cache:
+            x = np.fromfile(CAT[path]['cache'], np.float32).reshape(-1, 2)
+            pk = float(np.abs(x).max()) or 1.0; _cache[path] = x * (10 ** (-1 / 20) / pk)     # peak-normalized to -1 dBFS
+        return _cache[path]
+    for c in RICH:
+        if c['path'] not in CAT: continue
+        x = lib(c['path']); r = CAT[c['path']]
+        if c.get('sync') == 'onset':
+            a = int(r.get('lead_s', 0) * SR) if 'lead_s' in r else 0; b = min(len(x), a + int((c.get('post_s') or 2.0) * SR)); dst = f2s(c['f'])
+        else:
+            pk = int(r['onset_ms'] / 1000 * SR); a = max(0, pk - int((c.get('pre_s') or 0.4) * SR)); b = min(len(x), pk + int((c.get('post_s') or 0.6) * SR)); dst = f2s(c['f']) - (pk - a)
+        seg = x[a:b].copy()
+        if not len(seg): continue
+        fi = min(len(seg), int(0.004 * SR)) if a > 0 else 0; fo = min(len(seg), max(int(0.03 * SR), int(0.12 * len(seg))))
+        if fi: seg[:fi] *= np.linspace(0, 1, fi)[:, None]
+        seg[-fo:] *= np.linspace(1, 0, fo)[:, None]
+        pan = float(c.get('pan') or 0.0); th = (pan + 1) * np.pi / 4
+        seg = seg * np.array([np.cos(th), np.sin(th)], np.float32) * np.sqrt(2) * 10 ** (c['gain_db'] / 20)
+        s0, s1 = max(0, dst), min(N, dst + len(seg))
+        if s1 <= s0: continue
+        rich[s0:s1] += seg[s0 - dst:s1 - dst]
+        rich_log.append(dict(event=c['event'], f=c['f'], sample_peak=f2s(c['f']), file=os.path.basename(c['path'])))
 
 # ---------------- mix: ducking under speech, levels toward the reference ----------------
 import pyloudnorm as pyln
@@ -229,9 +264,9 @@ v_l = lufs(voice); m_l = lufs(music + 1e-9)
 vg = 10**((-14.0 - v_l)/20); voice_s = voice * vg
 mg = 10**(((-14.0 - 13.1) - m_l)/20)   # pre-duck target; ducking brings the bed to ~14.6 LU under the voice
 music_s = music * mg * duck[:, None]
-mix = np.stack([voice_s, voice_s], 1) + music_s + np.stack([sfx, sfx], 1) * vg * 0.9
+mix = np.stack([voice_s, voice_s], 1) + music_s + np.stack([sfx, sfx], 1) * vg * 0.9 + rich
 sf.write(f'{OUT}/mix_premaster.wav', mix, SR, subtype='PCM_24')
-sf.write(f'{OUT}/music.wav', music_s, SR, subtype='PCM_24'); sf.write(f'{OUT}/sfx.wav', sfx * vg, SR, subtype='PCM_24')
+sf.write(f'{OUT}/music.wav', music_s, SR, subtype='PCM_24'); sf.write(f'{OUT}/sfx.wav', sfx * vg, SR, subtype='PCM_24'); sf.write(f'{OUT}/sfx_library.wav', rich, SR, subtype='PCM_24')
 # master: two-pass loudnorm to -14 LUFS (linear gain), then a 4x-oversampled limiter at the ceiling (true-peak
 # limiting). CEIL leaves headroom for the AAC encode; template/scripts/mux_final.sh measures the decoded AAC and
 # re-masters with a lower ceiling if it still overshoots -1 dBTP.
@@ -243,5 +278,6 @@ m, _ = sf.read(f'{OUT}/mix.wav', dtype='float32')
 rep = dict(voice_lufs_before=round(v_l, 2), music_bed_lufs=round(lufs(music_s + 1e-9), 2), voice_to_bed_lu=round(-14.0 - lufs(music_s + 1e-9), 2),
            master_lufs=round(lufs(m), 2), master_peak_dbfs=round(float(20*np.log10(np.abs(m).max() + 1e-9)), 2), master_ceiling_dbtp=CEIL,
            bed_width=WIDTH, master_side_mid=round(side_mid(m), 4), ref_side_mid=REF_MIX['side_to_mid_rms_ratio'], sfx_placed=len(placed), duration_s=round(N/SR, 2))
-json.dump(dict(report=rep, sfx=placed, music_sections=music_used), open(f'{OUT}/mix_report.json', 'w'), indent=1)
+rep['library_cues'] = len(rich_log); rep['library_sfx_lufs'] = round(lufs(rich + 1e-9), 2) if RICH else None
+json.dump(dict(report=rep, sfx=placed, sfx_library=rich_log, music_sections=music_used), open(f'{OUT}/mix_report.json', 'w'), indent=1)
 print(json.dumps(rep))

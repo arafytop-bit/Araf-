@@ -16,6 +16,7 @@ import numpy as np, soundfile as sf
 ap = argparse.ArgumentParser()
 ap.add_argument('--gap', type=float, default=0.25); ap.add_argument('--title-gap', type=float, default=1.0)
 ap.add_argument('--out-suffix', default='_tight'); ap.add_argument('--project', default='template/input/project.json')
+ap.add_argument('--in-place', action='store_true', help='keep *_untrimmed copies, then overwrite narration.wav and words.json')
 a = ap.parse_args()
 FPS = 30
 P = json.load(open(a.project))
@@ -77,6 +78,10 @@ W2 = []
 for w in W:
     v = dict(w); v['start_s'] = round(shift(w['start_s']), 4); v['end_s'] = round(shift(w['end_s']), 4)
     v['start_f'] = int(round(v['start_s'] * FPS)); v['end_f'] = int(round(v['end_s'] * FPS)); W2.append(v)
+if a.in_place:
+    import shutil
+    shutil.copy('work/p2/vo/narration.wav', 'work/p2/vo/narration_untrimmed.wav'); shutil.copy('work/p2/words.json', 'work/p2/words_untrimmed.json')
+    a.out_suffix = ''
 sf.write(f'work/p2/vo/narration{a.out_suffix}.wav', y, sr, subtype='PCM_24')
 json.dump(W2, open(f'work/p2/words{a.out_suffix}.json', 'w'), indent=0, ensure_ascii=False)
 summ = dict(target_gap_s=a.gap, title_gap_s=a.title_gap, gaps=len(log), tightened=len(cuts), kept=sum(l['action'].startswith('kept') for l in log), mean_gap_after_s=round(float(np.mean([l['kept_s'] for l in log])), 3),

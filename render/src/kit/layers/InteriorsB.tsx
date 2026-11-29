@@ -1,6 +1,5 @@
-// Interior rooms, part B (2.5D). Owned by one agent; see SPEC.md. Keys = room names; 'penthouse' is also used as a
-// top-level background string ('penthouse' -> parts = ['penthouse']).
-import React from 'react';
+// Interior rooms are all built by roomLayers in Interiors.tsx; this module keeps the 'penthouse' shortcut.
 import type {Layer} from '../Parallax';
 import type {SceneArgs} from './City';
-export const ROOMS_B: Record<string, (a: SceneArgs) => Layer[]> = {};
+import {roomLayers} from './Interiors';
+export const ROOMS_B: Record<string, (a: SceneArgs) => Layer[]> = {penthouse: (a) => roomLayers('penthouse', 'night', 'vice', a.f)};

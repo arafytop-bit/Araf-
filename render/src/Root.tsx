@@ -9,7 +9,7 @@ import {CalibrationHQ} from './CalibrationHQ';
 
 export const RemotionRoot: React.FC = () => (
   <>
-    <Composition id="LifeStory" component={LifeStory} durationInFrames={(planMeta as any).total_frames} fps={30} width={1920} height={1080} />
+    <Composition id="LifeStory" component={LifeStory} durationInFrames={(planMeta as any).total_frames} fps={30} width={2560} height={1440} />
     <Composition id="LifeStoryProbe" component={LifeStoryProbe} durationInFrames={Math.max(1, (probeItems as any[]).length)} fps={30} width={1920} height={1080} />
     <Composition id="KitSheet" component={KitSheet} durationInFrames={1} fps={30} width={1920} height={1080} />
     <Composition id="Calibration" component={Calibration} durationInFrames={150} fps={30} width={854} height={480} />

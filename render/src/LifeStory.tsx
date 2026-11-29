@@ -10,6 +10,9 @@ import {Character} from './kit/Character';
 import {CAST} from './kit/cast';
 import {Sky, Skyline, Palm, Street, Interior, Sea, Bridge, Mangroves, Car, Plane, Phone, Bag, Statue, Drive, AnkleMonitor, Money, Dog, Coffee, Letter, Boat, Trunk, Photo, Siren, TOD} from './kit/Scene';
 import {NameTag, Label, Stamp, Bubble, ListItem, WantedStars, Banner, Counter, HeroTitle, ChapterCard, Storybook, Note, CTA, Choice, EndScreen} from './kit/Elements';
+import {Cam, Layer, ParallaxStage, layerTransform, toScreen} from './kit/Parallax';
+import {sceneLayers} from './kit/layers';
+import {POSTER_SCENES, POSTER_T as POSTER_PAPER_T} from './kit/layers/Poster';
 
 const PL: any = plan;
 // Bitmaps are SVG <image>s, which do not hold the frame while they load: fetch + decode them all before any tab
@@ -123,20 +126,51 @@ const Prop: React.FC<{p: any; f: number}> = ({p, f}) => {
   }
 };
 
-const Chars: React.FC<{chars: any[]; f: number}> = ({chars, f}) => (
-  <g>{chars.map((c, i) => {
-    const sz = SIZE[c.size] ?? SIZE.med; const x = SLOT[c.slot] ?? 960;
-    const breathe = Math.sin(f / 30 * Math.PI * 2 * 0.22 + i) * 3;
-    const blink = ((f + Math.floor(random(`bl${c.id}${i}`) * 90)) % 112) < 3;
-    const lk = CAST[c.id] ?? CAST.lucia;
-    return <g key={i} transform={`translate(${x} ${sz.y + breathe}) scale(${sz.s})`}><Character lk={lk} expr={c.expr} pose={c.pose} flip={c.flip} blink={blink} /></g>;
+const BUBBLES: any[] = PL.elements.filter((e: any) => e.type === 'bubble');
+const SLAMS: number[] = (PL.punches ?? []).map((p: any) => p.f);
+const saccade = (f: number, seed: string) => {     // gaze holds 1.5-3.3 s, then darts in 2 frames
+  const per = 45 + Math.floor(random(seed + 'p') * 55), k = Math.floor(f / per), u = Math.min(1, (f % per) / 2);
+  const g = (j: number) => [random(`${seed}x${j}`) * 1.6 - 0.8, random(`${seed}y${j}`) * 0.8 - 0.4];
+  const a = g(k - 1), b = g(k); return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+};
+// emphasis beats from the narration: stressed words (long words, sentence ends) send a decaying pulse through the hero
+const STRESS: number[] = PL.words.filter((w: any) => w.t.replace(/[^A-Za-z]/g, '').length >= 6 || /[.!?]$/.test(w.t)).map((w: any) => w.s);
+const pulseAt = (f: number, onsets: number[], tau = 3.5) => {
+  let lo = 0, hi = onsets.length - 1, k = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (onsets[m] <= f) { k = m; lo = m + 1; } else hi = m - 1; }
+  let p = 0; for (let j = k; j >= 0 && f - onsets[j] < 14; j--) p = Math.max(p, Math.exp(-(f - onsets[j]) / tau));
+  return p;
+};
+const HERO = String(PL.shots[0]?.chars?.[0]?.id ?? '').replace(/(Kid|Teen|Prison)$/, '');
+const isHero = (id: string) => !!HERO && id.startsWith(HERO);
+const Chars: React.FC<{sh: any; f: number}> = ({sh, f}) => (
+  <g>{sh.chars.map((c: any, i: number) => {
+    const sz = SIZE[c.size] ?? SIZE.med, x = SLOT[c.slot] ?? 960, seed = `${c.id}${i}`;
+    const breathe = Math.sin(f / 30 * Math.PI * 2 * 0.22 + i) * 3, sway = 1.1 * Math.sin(f / 70 + i * 1.9);
+    const blink = ((f + Math.floor(random(`bl${seed}`) * 90)) % 112) < 3;
+    const b = BUBBLES.find((e: any) => f >= e.start_f && f < e.start_f + (e.end_f - e.start_f) * 0.75 && (e.extra ?? sh.chars[0]?.slot) === c.slot);
+    const tk = b ? f - b.start_f : 0, talk = b ? Math.max(0, 0.3 + 0.35 * Math.sin(tk * 0.95) + 0.25 * Math.sin(tk * 2.3)) : 0;
+    const sl = SLAMS.find((p) => f - p >= 0 && f - p < 9 && p >= sh.start_f), k = sl !== undefined ? f - sl : -1;
+    const pulse = k >= 0 ? 1 + 0.05 * Math.exp(-k / 2.5) * Math.cos(k * 1.3) : 1;
+    const te = f - sh.start_f, enter = sh.cut_in && te < 8 ? 70 * Math.pow(1 - te / 8, 3) : 0;
+    const lk = CAST[c.id] ?? CAST.lucia, hero = isHero(c.id), ph = random(`ph${seed}`) * 6.28;
+    const beat = Math.max(hero ? pulseAt(f, STRESS) : 0.35 * pulseAt(f, STRESS), k >= 0 ? Math.exp(-k / 2.5) : 0);
+    const head = {tilt: 3.2 * Math.sin(f / 30 * 0.45 * 6.283 + ph) + (hero ? -2.5 * beat : 0) + (b ? 2 * Math.sin(tk * 0.4) : 0), nod: -5 * beat + 1.4 * Math.sin(f / 30 * 0.7 * 6.283 + ph), brow: 5 * beat};
+    const arm = {t: f / 30 + ph, amp: hero ? 1 : 0.55, beat};
+    const bounce = -6 * beat * (hero ? 1 : 0.5);
+    return <g key={i} transform={`translate(${x} ${sz.y + breathe + enter + bounce}) rotate(${sway} 0 420) scale(${sz.s * pulse} ${sz.s * (2 - pulse)})`}><Character lk={lk} expr={c.expr} pose={c.pose} flip={c.flip} blink={blink} look={saccade(f, seed)} talk={talk} head={head} arm={arm} /></g>;
   })}</g>
 );
 
 const FX: React.FC<{fx: string[]; t: number; f: number}> = ({fx, t, f}) => (
   <g>
-    {fx.includes('siren') && <Siren f={f} strength={0.2} />}
-    {fx.includes('fire') && <g style={{mixBlendMode: 'screen'}}><linearGradient id="fireG" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stopColor="#ff7a20" stopOpacity="0.75" /><stop offset="1" stopColor="#ff3a10" stopOpacity="0" /></linearGradient><rect x={0} y={420} width={1920} height={660} fill="url(#fireG)" />{Array.from({length: 14}).map((_, i) => <path key={i} d={`M ${i * 145},1080 q ${30 + Math.sin(f / 5 + i) * 20},${-180 - Math.sin(f / 7 + i * 2) * 60} 70,-${260 + Math.cos(f / 6 + i) * 70} q 20,${120} 70,${260}`} fill={i % 2 ? '#ffb030' : '#ff6a20'} opacity={0.55} />)}</g>}
+    {fx.includes('siren') && <g style={{mixBlendMode: 'screen'}}>
+      <radialGradient id="swR"><stop offset="0" stopColor="#ff2a3a" stopOpacity="0.55" /><stop offset="1" stopColor="#ff2a3a" stopOpacity="0" /></radialGradient>
+      <radialGradient id="swB"><stop offset="0" stopColor="#2a5aff" stopOpacity="0.55" /><stop offset="1" stopColor="#2a5aff" stopOpacity="0" /></radialGradient>
+      <ellipse cx={960 + Math.sin(f / 8) * 1000} cy={260} rx={820} ry={640} fill="url(#swR)" opacity={0.42} />
+      <ellipse cx={960 - Math.sin(f / 8) * 1000} cy={300} rx={820} ry={640} fill="url(#swB)" opacity={0.42} />
+    </g>}
+    {fx.includes('fire') && <g style={{mixBlendMode: 'screen'}}><linearGradient id="fireG" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stopColor="#ff7a20" stopOpacity="0.75" /><stop offset="1" stopColor="#ff3a10" stopOpacity="0" /></linearGradient><rect x={0} y={420} width={1920} height={660} fill="url(#fireG)" />{Array.from({length: 14}).map((_, i) => <path key={i} d={`M ${i * 145},1080 q ${30 + Math.sin(f / 5 + i) * 20},${-180 - Math.sin(f / 7 + i * 2) * 60} 70,-${260 + Math.cos(f / 6 + i) * 70} q 20,${120} 70,${260}`} fill={i % 2 ? '#ffb030' : '#ff6a20'} opacity={0.55} />)}{Array.from({length: 26}).map((_, i) => { const y = 1080 - ((f * (2 + random(`ey${i}`) * 3) + random(`eo${i}`) * 1080) % 1080); return <circle key={`e${i}`} cx={random(`ex${i}`) * 1920 + Math.sin(f / 10 + i) * 20} cy={y} r={2 + random(`er${i}`) * 3} fill="#ffd27a" opacity={y / 1080} />; })}</g>}
     {fx.includes('flash') && t < 3 && <rect x={0} y={0} width={1920} height={1080} fill="#fff6e6" opacity={[0.92, 0.6, 0.28][t]} />}
     {fx.includes('rewind') && <g>{Array.from({length: 18}).map((_, i) => <rect key={i} x={0} y={((i * 67 + f * 23) % 1140) - 30} width={1920} height={6 + (i % 3) * 4} fill="#ffffff" opacity={0.12} />)}<rect x={0} y={(f * 41) % 1080} width={1920} height={40} fill="#ffffff" opacity={0.08} /></g>}
     {fx.includes('splash') && t < 40 && <g>{[0, 1, 2].map((k) => <ellipse key={k} cx={960} cy={900} rx={(t + k * 6) * 22} ry={(t + k * 6) * 7} fill="none" stroke="#e8f6ff" strokeWidth={10 - k * 3} opacity={Math.max(0, 1 - (t + k * 6) / 40)} />)}</g>}
@@ -144,47 +178,71 @@ const FX: React.FC<{fx: string[]; t: number; f: number}> = ({fx, t, f}) => (
   </g>
 );
 
-function camNums(sh: any, f: number) {
-  const t = f - sh.start_f;
-  // R10 idle push-in ~1.2 %/s; on long holds it eases out toward +7 % instead of growing without limit
-  const pz = 0.012 * t / 30, push = pz <= 0.048 ? pz : 0.048 + 0.022 * Math.tanh((pz - 0.048) / 0.022);
-  let s = 1 + push, cx = 960, cy = 540;
-  if (sh.frame?.kind === 'close' && sh.frame.focus) {
-    const c = sh.chars.find((k: any) => k.slot === sh.frame.focus);
-    const already = c && c.size === 'close';
-    const sz = SIZE[c?.size ?? 'med'] ?? SIZE.med;
-    let z = already ? 1.08 : 1.5; cx = SLOT[sh.frame.focus] ?? 960; cy = sz.y + 40;
-    if (sh.props?.length) {
-      // a close-up never crops a scene prop: the window holds every prop's body, keeps the prop's lowest part (where
-      // its text sits) above the caption band, and keeps the focus character's head in frame
-      const xs = [...sh.props.map((p: any) => p.x), ...sh.chars.map((k: any) => SLOT[k.slot] ?? 960)], x0 = Math.min(cx, ...xs) - 230, x1 = Math.max(cx, ...xs) + 230;
-      const yb = Math.max(...sh.props.map((p: any) => p.y + 125 * p.s));
-      const top = Math.min(sz.y - 190 * sz.s, ...sh.props.map((p: any) => p.y - 250 * p.s));   // head / prop tops
-      z = Math.max(1.0, Math.min(z, 1920 / (x1 - x0), (SAFE_Y1 - 100) / Math.max(1, yb - top)));
-      cx = Math.min(x0 + 960 / z, Math.max(x1 - 960 / z, cx));
-      cy = Math.max(cy, yb - (SAFE_Y1 - 10 - 540) / z); cy = Math.min(cy, top + (540 - 90) / z);
-    }
-    s *= z;
-  } else if (sh.frame?.kind === 'tight') {
-    // props/background-only beats: a tighter reframe on the props (never below 1.12x, so the cut always reads)
-    let z = 1.18;
-    if (sh.props?.length) {
-      const xs = sh.props.map((p: any) => p.x), x0 = Math.min(...xs) - 260, x1 = Math.max(...xs) + 260;
-      const yb = Math.max(...sh.props.map((p: any) => p.y + 125 * p.s)), top = Math.min(...sh.props.map((p: any) => p.y - 250 * p.s));
-      z = Math.max(1.12, Math.min(z, 1920 / (x1 - x0), (SAFE_Y1 - 100) / Math.max(1, yb - top)));
-      cx = (x0 + x1) / 2; cy = Math.max(540, yb - (SAFE_Y1 - 10 - 540) / z); cy = Math.min(cy, top + (540 - 90) / z);
-    }
-    s *= z;
-  }
-  if (sh.cut_in && t < 4) s *= 1.22 - 0.22 * (1 - Math.pow(1 - t / 4, 2));   // cut-in settle (4 f)
-  const tx = 960 - cx * s, ty = 540 - cy * s;
-  return {s, tx: Math.min(0, Math.max(1920 - 1920 * s, tx)), ty: Math.min(0, Math.max(1080 - 1080 * s, ty))};
+// ---------------- camera: framing -> planned move -> settle / punch / whip (all from the plan) ----------------
+type Fr = {kind: string; focus: string | null};
+const segAt = (sh: any, f: number) => {
+  const subs = sh.subs?.length ? sh.subs : [{f: sh.start_f, frame: sh.frame, move: {type: 'static', amount: 0}}];
+  let k = 0; for (let i = 0; i < subs.length; i++) if (subs[i].f <= f) k = i;
+  return {sub: subs[k], s0: subs[k].f as number, s1: (k + 1 < subs.length ? subs[k + 1].f : sh.end_f) as number};
+};
+// keep every prop whole and its text above the caption band; keep heads in frame
+function propWindow(sh: any, cx: number, cy: number, z: number, headTopY: number) {
+  const xs = [...sh.props.map((p: any) => p.x), ...sh.chars.map((k: any) => SLOT[k.slot] ?? 960)], x0 = Math.min(cx, ...xs) - 230, x1 = Math.max(cx, ...xs) + 230;
+  const yb = Math.max(...sh.props.map((p: any) => p.y + 125 * p.s)), top = Math.min(headTopY, ...sh.props.map((p: any) => p.y - 250 * p.s));
+  z = Math.max(1.04, Math.min(z, 1920 / (x1 - x0), (SAFE_Y1 - 100) / Math.max(1, yb - top)));
+  cx = Math.min(x0 + 960 / z, Math.max(x1 - 960 / z, cx));
+  cy = Math.max(cy, yb - (SAFE_Y1 - 10 - 540) / z); cy = Math.min(cy, top + (540 - 90) / z);
+  return {cx, cy, z};
 }
-function camera(sh: any, f: number) { const c = camNums(sh, f); return `translate(${c.tx} ${c.ty}) scale(${c.s})`; }
+function baseCam(sh: any, fr: Fr): Cam {
+  if (sh.bg === 'poster') return {cx: 960, cy: 540, z: 1.0};     // the wanted poster is a locked-off push (reference)
+  const chars = sh.chars ?? [];
+  if ((fr.kind === 'close' || fr.kind === 'push') && fr.focus) {
+    const c = chars.find((k: any) => k.slot === fr.focus); const sz = SIZE[c?.size ?? 'med'] ?? SIZE.med;
+    const z = fr.kind === 'push' ? 1.3 : (c?.size === 'close' ? 1.14 : 1.5), cx = SLOT[fr.focus] ?? 960, cy = sz.y + 40;
+    return sh.props?.length ? propWindow(sh, cx, cy, z, sz.y - 190 * sz.s) : {cx, cy, z};
+  }
+  if (fr.kind === 'two' && chars.length >= 2) {
+    const a = SLOT[chars[0].slot] ?? 600, b = SLOT[chars[1].slot] ?? 1320, sz = SIZE[chars[0].size] ?? SIZE.med;
+    return {cx: (a + b) / 2, cy: sz.y + 60, z: Math.max(1.1, Math.min(1.32, 1920 / (Math.abs(b - a) + 780)))};
+  }
+  if (fr.kind === 'tight') return sh.props?.length ? propWindow(sh, 960, 540, 1.22, 540) : {cx: 960 + (sh.id % 2 ? 90 : -90), cy: 520, z: 1.22};
+  return {cx: 960, cy: 540, z: 1.08};       // wide / hold: slightly in, so camera moves have room
+}
+const ease = (u: number) => 0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, Math.max(0, u)));
+const SHOTS: any[] = PL.shots;
+const nextShot = (sh: any) => SHOTS[sh.id + 1];
+type CamState = {cam: Cam; whipX: number; smear: number; shake: number[]; aperture: number};
+function camAt(sh: any, f: number): CamState {
+  const {sub, s0, s1} = segAt(sh, f); let {cx, cy, z} = baseCam(sh, sub.frame ?? {kind: 'wide', focus: null});
+  const u = ease((f - s0) / Math.max(1, s1 - s0)), m = sh.bg === 'poster' ? {type: 'static', amount: 0} : (sub.move ?? {type: 'static', amount: 0});
+  if (m.type === 'truckR') cx += m.amount * (u - 0.5) / z; else if (m.type === 'truckL') cx -= m.amount * (u - 0.5) / z;
+  else if (m.type === 'dollyIn') z *= 1 + m.amount * u; else if (m.type === 'dollyOut') z *= 1 + m.amount * (1 - u);
+  else if (m.type === 'craneUp') cy -= m.amount * (u - 0.5) / z; else if (m.type === 'craneDown') cy += m.amount * (u - 0.5) / z;
+  z *= 1 + 0.004 * (f - s0) / 30;                                              // R10 idle push, gentle under the moves
+  const t = f - sh.start_f;
+  if (sh.cut_in && t < 4) z *= 1.22 - 0.22 * (1 - Math.pow(1 - t / 4, 2));      // R10 cut-in settle
+  const shake = [0, 0];
+  for (const p of PL.punches ?? []) { const k = f - p.f;                         // punch-in + decaying shake on stamp slams
+    if (k >= 0 && k < 6) { z *= 1 + p.amp * [0.085, 0.055, 0.03, 0.015, 0.006, 0][k]; const d = p.amp * Math.exp(-k * 0.6);
+      shake[0] += d * 9 * Math.sin(k * 2.7 + p.f); shake[1] += d * 6 * Math.cos(k * 3.1 + p.f); } }
+  let whipX = 0, smear = 0; const nx = nextShot(sh);
+  if (nx?.trans?.kind === 'whip' && f >= sh.end_f - 3) { const k = f - (sh.end_f - 3); whipX = -nx.trans.dir * [40, 130, 260][k]; smear = [20, 60, 110][k]; z *= [1.04, 1.1, 1.2][k]; }
+  if (sh.trans?.kind === 'whip' && t < 3) { whipX = sh.trans.dir * [240, 100, 30][t]; smear = [110, 50, 16][t]; z *= [1.18, 1.08, 1.03][t]; }
+  if (sh.props?.length) {      // after every move: prop bodies (and the text printed on them) stay above the caption band
+    const yb = Math.max(...sh.props.map((p: any) => p.y + 125 * p.s));
+    cy = Math.max(cy, yb - (SAFE_Y1 - 10 - 540) / z);
+  }
+  cx = Math.min(1920 - 960 / z, Math.max(960 / z, cx)); cy = Math.min(1080 - 540 / z, Math.max(540 / z, cy));
+  const kind = sub.frame?.kind ?? 'wide';
+  const aperture = kind === 'close' ? 2.4 : kind === 'push' ? 1.8 : kind === 'two' ? 1.2 : 0;
+  return {cam: {cx, cy, z}, whipX, smear, shake, aperture};
+}
 // a point above a character's head, in screen space at frame f (for arrows and bubble tails)
 function headTop(sh: any, f: number, c: any, gap = 28) {
-  const sz = SIZE[c.size] ?? SIZE.med, wx = SLOT[c.slot] ?? 960, wy = sz.y - 175 * sz.s - gap, k = camNums(sh, f);
-  return [k.s * wx + k.tx, k.s * wy + k.ty];
+  const sz = SIZE[c.size] ?? SIZE.med, st = camAt(sh, f);
+  const [x, y] = toScreen(st.cam, SLOT[c.slot] ?? 960, sz.y - 175 * sz.s - gap);
+  return [x + st.whipX + st.shake[0], y + st.shake[1]];
 }
 const GOLD = /(LATER|AGO|YEARS?|MONTHS?|WEEKS?|\bAGE\b|REWIND|RATING|\/10|◀◀|\b(19|20)\d\d\b)/;
 const firstTitle = (PL.elements.find((e: any) => e.type === 'title')?.text ?? '') as string;
@@ -213,7 +271,8 @@ const ElementLayer: React.FC<{f: number; only?: number; probeP?: boolean}> = ({f
           const tip = who ? headTop(cs, f, who, 18) : [960, 420]; return <Bubble key={i} t={t} left={left} text={e.text} tip={tip} side={tip[0] < 960 ? 1 : -1} />; }
         case 'list': { if (!onPoster) return <ListItem key={i} t={t} left={left} text={e.text} icon={e.extra} x={190} y={300 + e.index * 140} />;
           const step = Math.min(74, 148 / Math.max(1, (e.of ?? 3) - 1));   // rows between WANTED FOR and the REWARD rule
-          return <g key={i} transform={camera(findShot(f), f)}><g transform={POSTER_T}>{probeP && <rect x={674} y={96} width={579} height={876} fill="#000" />}<g transform="translate(962 0) scale(0.8) translate(-962 0)"><ListItem t={t} left={left} text={e.text} icon={e.extra} x={720 / 0.8 - 120} y={(712 + e.index * step) / 0.8} onPaper /></g></g></g>; }
+          const st = camAt(findShot(f), f);
+          return <g key={i} transform={`translate(${st.whipX + st.shake[0]} ${st.shake[1]}) ${layerTransform(st.cam, 1)}`}><g transform={POSTER_PAPER_T}>{probeP && <rect x={674} y={96} width={579} height={876} fill="#000" />}<g transform="translate(962 0) scale(0.8) translate(-962 0)"><ListItem t={t} left={left} text={e.text} icon={e.extra} x={720 / 0.8 - 120} y={(712 + e.index * step) / 0.8} onPaper /></g></g></g>; }
         case 'stars': return <WantedStars key={i} t={t} left={left} n={parseInt(e.text, 10)} />;
         case 'banner': return <Banner key={i} t={t} left={left} text={e.text} />;
         case 'counter': return <Counter key={i} t={t} left={left} text={e.text} />;
@@ -236,6 +295,24 @@ const Dust: React.FC<{f: number}> = ({f}) => (
   })}</g>
 );
 
+const rewardMarksAt = (f: number) => 1 + PL.elements.filter((e: any) => e.type === 'list' && findShot(e.start_f).bg === 'poster' && f >= e.start_f && f < e.end_f && f - e.start_f >= 6).length;
+// the scene: depth planes + props and characters on the subject plane, under the plan's camera
+const Stage: React.FC<{sh: any; f: number}> = ({sh, f}) => {
+  const st = camAt(sh, f), parts = sh.bg.split(':');
+  const planes: Layer[] = (sh.bg === 'poster' ? POSTER_SCENES.poster({parts, f, marks: rewardMarksAt(f)}) : sceneLayers(sh.bg, f)) ?? [{d: 1, name: 'bg', node: <Background bg={sh.bg} f={f} />}];
+  const layers: Layer[] = [...planes, {d: 1, name: 'cast', node: <g>{sh.props.map((p: any, i: number) => <Prop key={i} p={p} f={f} />)}<Chars sh={sh} f={f} /></g>}];
+  const base = `translate(${(st.whipX + st.shake[0]).toFixed(2)} ${st.shake[1].toFixed(2)})`;
+  return (
+    <g>
+      {/* keep the poster bitmaps decoded and mounted (an <image> does not hold the frame while it loads) */}
+      <g display="none"><image href={IMAGES[0]} width={10} height={10} /><image href={IMAGES[1]} width={10} height={10} /></g>
+      {/* whip pans: horizontal-only motion blur (feGaussianBlur with an x radius and no y radius) */}
+      {st.smear > 1 && <defs><filter id={`whip${f}`} x="-15%" y="0%" width="130%" height="100%" colorInterpolationFilters="sRGB"><feGaussianBlur stdDeviation={`${(st.smear * 0.42).toFixed(1)} 0`} edgeMode="duplicate" /></filter></defs>}
+      <g transform={base} filter={st.smear > 1 ? `url(#whip${f})` : undefined}><ParallaxStage cam={st.cam} layers={layers} aperture={st.smear > 1 ? 0 : st.aperture} /></g>
+    </g>
+  );
+};
+
 // One frame of the film. `probe` (checks only) renders a single element, the scene's own text, or a chapter card on
 // magenta, in text-only (T) or no-text (P) mode, so p05_check.py can measure safe areas and overflow in pixels.
 type Probe = {k: 'el' | 'scene' | 'chap'; i: number; f: number; m: 'T' | 'P'};
@@ -253,12 +330,7 @@ const Frame: React.FC<{f: number; probe?: Probe}> = ({f, probe}) => {
           <filter id="stampWear" x="-10%" y="-20%" width="120%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves={1} seed={4} result="n" /><feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -2.4 0 0 0 2.15" result="m" /><feComposite in="SourceGraphic" in2="m" operator="in" /></filter>
           <radialGradient id="vig" cx="0.5" cy="0.5" r="0.72"><stop offset="0.55" stopColor="#000" stopOpacity="0" /><stop offset="1" stopColor="#120500" stopOpacity="0.55" /></radialGradient>
         </defs>
-        {scene && <g transform={camera(sh, f)}>
-          <PosterBitmaps on={sh.bg === 'poster'} />
-          <Background bg={sh.bg} f={f} />
-          {sh.props.map((p: any, i: number) => <Prop key={i} p={p} f={f} />)}
-          <Chars chars={sh.chars} f={f} />
-        </g>}
+        {scene && <Stage sh={sh} f={f} />}
         {!P && <FX fx={sh.fx} t={t} f={f} />}
         {!P && <Dust f={f} />}
         {!P && <rect x={0} y={0} width={1920} height={1080} fill="url(#vig)" />}

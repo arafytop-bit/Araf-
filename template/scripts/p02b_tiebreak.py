@@ -15,10 +15,10 @@ import numpy as np, soundfile as sf, librosa, torch, torchaudio
 FPS = 30
 torch.set_num_threads(2)
 W = json.load(open('work/p2/words.json'))
-if os.path.exists('work/p2/words_pre_tiebreak.json'):
-    W = json.load(open('work/p2/words_pre_tiebreak.json'))      # always decide from the two-method result
+if any(w.get('method') in ('mms+w2v', 'w2v+whisper') for w in W) and os.path.exists('work/p2/words_pre_tiebreak.json'):
+    W = json.load(open('work/p2/words_pre_tiebreak.json'))      # re-run: decide again from the two-method result
 else:
-    shutil.copy('work/p2/words.json', 'work/p2/words_pre_tiebreak.json')
+    shutil.copy('work/p2/words.json', 'work/p2/words_pre_tiebreak.json')   # fresh output of p02
 x48, SR = sf.read('work/p2/vo/narration.wav', dtype='float32')
 x = librosa.resample(x48 if x48.ndim == 1 else x48.mean(1), orig_sr=SR, target_sr=16000); sr = 16000
 bundle = torchaudio.pipelines.WAV2VEC2_ASR_BASE_960H
