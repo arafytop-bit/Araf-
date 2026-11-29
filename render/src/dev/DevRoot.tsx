@@ -7,6 +7,7 @@ import {TransitionPreview} from './TransitionPreview';
 import {CharacterPreview} from './CharacterPreview';
 import {PropsPreview} from './PropsPreview';
 import {Thumbnails} from './Thumbnails';
+import {GradePreview} from './GradePreview';
 
 export const DevRoot: React.FC = () => (
   <>
@@ -16,6 +17,8 @@ export const DevRoot: React.FC = () => (
     <Composition id="TransitionPreview" component={TransitionPreview as any} durationInFrames={60} fps={30} width={1920} height={1080} defaultProps={{}} />
     <Composition id="CharacterPreview" component={CharacterPreview as any} durationInFrames={120} fps={30} width={1920} height={1080} defaultProps={{}} />
     <Composition id="PropsPreview" component={PropsPreview as any} durationInFrames={90} fps={30} width={1920} height={1080} defaultProps={{}} />
+    <Composition id="GradePreview" component={GradePreview as any} durationInFrames={90} fps={30} width={1920} height={1080}
+      defaultProps={{bg: 'city:vice:sunset', chars: ['lucia:smirk:down@R/med'], grade: true}} />
     <Composition id="Thumbnails" component={Thumbnails as any} durationInFrames={3} fps={30} width={1280} height={720} defaultProps={{}} />
   </>
 );
